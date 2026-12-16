@@ -62,7 +62,7 @@ A file on a node can be read by anything that can read that node's file system. 
 
 **2. Anyone who can create a pod that mounts a host path.** Kubernetes lets any pod mount any host path unless something in the cluster forbids it. The things that can forbid it are:
 
-- **Pod Security Admission.** The `baseline` and `restricted` levels reject `hostPath` volumes; the `privileged` level allows them. A namespace without a `pod-security.kubernetes.io/enforce` label gets the cluster-wide default, and **the default is `privileged`** unless your cluster administrator changed it with an `AdmissionConfiguration`. kubeadm, kind, and many managed clusters ship with that default.
+- **[Pod Security Admission](https://kubernetes.io/docs/concepts/security/pod-security-admission/)** (PSA), the admission controller built into Kubernetes that replaced PodSecurityPolicy (PSP was removed in Kubernetes 1.25; PSA is on by default from 1.25). It applies the [Pod Security Standards](https://kubernetes.io/docs/concepts/security/pod-security-standards/) per namespace, chosen with the `pod-security.kubernetes.io/enforce` label. The `baseline` and `restricted` levels reject `hostPath` volumes; the `privileged` level allows them. A namespace without a `pod-security.kubernetes.io/enforce` label gets the cluster-wide default, and **the default is `privileged`** unless your cluster administrator changed it with an `AdmissionConfiguration`. kubeadm, kind, and many managed clusters ship with that default.
 - **A policy engine** such as Kyverno or OPA Gatekeeper, with a policy that denies `hostPath`.
 - **On OpenShift, Security Context Constraints.** The default `restricted-v2` SCC denies host paths; only SCCs such as `hostmount-anyuid` and `privileged` allow them.
 
@@ -84,7 +84,13 @@ Anyone who can `kubectl exec` into these pods, attach to them, add an ephemeral 
 
 #### Checklist Before Using hostPath
 
-1. **Stop untrusted users from mounting host paths.** Enforce Pod Security `baseline` or `restricted` on every namespace that is not a trusted system namespace, and set the cluster-wide default so that new namespaces are covered too, or enforce an equivalent Kyverno or Gatekeeper policy. Check the labels with:
+1. **Stop untrusted users from mounting host paths.** Enforce Pod Security Admission `baseline` or `restricted` on every namespace that is not a trusted system namespace, or enforce an equivalent Kyverno or Gatekeeper policy. Label each namespace:
+
+   ```sh
+   kubectl label namespace <tenant-namespace> pod-security.kubernetes.io/enforce=baseline
+   ```
+
+   Labels only cover namespaces that have them. To cover new namespaces too, set the cluster-wide default with an [`AdmissionConfiguration`](https://kubernetes.io/docs/tasks/configure-pod-container/enforce-standards-admission-controller/) on the API server, or, on managed clusters where you cannot change API server flags, label namespaces when you create them (or use a policy engine). Check the labels with:
 
    ```sh
    kubectl get namespaces -L pod-security.kubernetes.io/enforce
@@ -97,8 +103,8 @@ Anyone who can `kubectl exec` into these pods, attach to them, add an ephemeral 
      --overrides='{"spec":{"volumes":[{"name":"h","hostPath":{"path":"/etc"}}],"containers":[{"name":"hostpath-test","image":"busybox","volumeMounts":[{"name":"h","mountPath":"/h"}]}]}}'
    ```
 
-   The command must fail with a Pod Security or policy error.
-2. **Keep the webhook in an administrators-only namespace.** The webhook's namespace must itself allow `hostPath` (Pod Security level `privileged`), so nobody else should be able to create pods there.
+   The command must fail with a `violates PodSecurity` or policy error.
+2. **Keep the webhook in an administrators-only namespace.** The webhook's namespace must itself allow `hostPath` (Pod Security Admission level `privileged`, or no label with the default cluster settings), so nobody else should be able to create pods there.
 3. **Put the file only where the webhook runs.** Run the webhook on a few dedicated nodes (`nodeSelector`, `affinity`, `tolerations`) and copy the file only to those nodes, instead of to every node.
 4. **Lock down the file.** The webhook runs as UID 65534 by default and Kubernetes does not change ownership of host paths, so:
 

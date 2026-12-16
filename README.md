@@ -272,7 +272,7 @@ The mounted directory must contain either `username` and `password` files, or a 
 With `hostPath`, `type: File` mounts a single `creds.json` file and `type: Directory` mounts a directory. The chart never creates the path, and the file must be readable by the webhook user (UID 65534 by default).
 
 > [!WARNING]
-> A credentials file on the nodes can be read by anyone who can create a pod that mounts host paths, which in a cluster without Pod Security enforcement includes every user who can create pods in any namespace. Read [Where Platform Credentials Live](docs/security-model.md#where-platform-credentials-live) and work through its checklist before you use `hostPath`.
+> A credentials file on the nodes can be read by anyone who can create a pod that mounts host paths, which in a cluster without Pod Security Admission enforcement (the successor to PodSecurityPolicy) or an equivalent policy includes every user who can create pods in any namespace. Read [Where Platform Credentials Live](docs/security-model.md#where-platform-credentials-live) and work through its checklist before you use `hostPath`.
 
 A `ClusterIssuer` uses the platform credentials by setting `getUserFromVolume: true`, whatever the source.
 
