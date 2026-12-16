@@ -23,54 +23,81 @@ image:
   repository: ghcr.io/sarg3nt/cert-manager-webhook-infoblox-wapi
   # Override the image tag whose default is the chart appVersion.
   tag: ""
+  # Optional image digest (sha256:...). When set, the image is pulled by
+  # digest and the tag is ignored.
+  digest: ""
   pullPolicy: IfNotPresent
 
-# Optionally specify image pull secrets for private registries
-imagePullSecrets: []
-# - name: my-registry-secret
+# Webhook log verbosity (klog --v). 2 is normal operation; 4 or higher is
+# useful when debugging and is very chatty.
+logLevel: 2
 
-nameOverride: ""
-fullnameOverride: ""
+# Connection to the Infoblox grid, set by the platform operator.
+# Values here cannot be changed by the authors of Issuers or ClusterIssuers.
+# See docs/security-model.md.
+infoblox:
+  # Infoblox grid host (FQDN or IP). Recommended. When set, every challenge
+  # connects to this host, port and WAPI version; Issuers may leave host,
+  # port and version out, or repeat these values, but cannot change them.
+  # Required when infoblox.credentials.existingSecret is set.
+  host: ""
+  # Only used when host is set.
+  port: 443
+  # Only used when host is set.
+  wapiVersion: "2.10"
+  # Optional. When set, every challenge uses this DNS view and Issuers cannot
+  # choose another.
+  view: ""
+  # Verify the Infoblox server's TLS certificate. Leave this on. Turn it off
+  # only temporarily, see docs/infoblox-tls.md.
+  sslVerify: true
+  # Optional CA bundle (PEM) used to verify the Infoblox certificate, for grids
+  # whose certificate is not issued by a public CA. When set it replaces the
+  # public CA roots in the image. Set at most one of configMap or secret.
+  # See docs/infoblox-tls.md (including trust-manager).
+  caBundle:
+    configMap:
+      name: ""
+      key: ca.crt
+    secret:
+      name: ""
+      key: ca.crt
+  # Platform credentials: one Infoblox account mounted into the webhook pod.
+  # They can only be used by ClusterIssuers that set getUserFromVolume: true
+  # (or by Issuers if cert-manager runs with --issuer-ambient-credentials), and
+  # only against infoblox.host. Set exactly one source. See
+  # docs/security-model.md#where-platform-credentials-live before choosing.
+  credentials:
+    # 1. An existing Kubernetes Secret in the release namespace.
+    existingSecret: ""
+    usernameKey: username
+    passwordKey: password
+    # 2. A file or directory on each node (no Kubernetes Secret). Read the
+    # hostPath section of docs/security-model.md first: anyone who can mount
+    # host paths or reach the node can read it.
+    #   type: File       path is a 3.x style creds.json file
+    #                    {"username": "...", "password": "..."}
+    #   type: Directory  path holds username and password files, or creds.json
+    # The file must be readable by the webhook user (UID 65534 by default).
+    hostPath:
+      path: ""
+      type: File
+    # 3. Any other volume source, mounted read-only as the credentials
+    # directory (username and password files, or creds.json). For example the
+    # Secrets Store CSI driver, which reads the credentials from Vault or a
+    # cloud secret manager without creating a Kubernetes Secret:
+    #   volume:
+    #     csi:
+    #       driver: secrets-store.csi.k8s.io
+    #       readOnly: true
+    #       volumeAttributes:
+    #         secretProviderClass: infoblox-credentials
+    volume: {}
 
-# Annotations to add to the pod
-podAnnotations: {}
-
-# Pod-level security context.
-# On OpenShift, the platform assigns a random UID from the namespace's UID range, so you
-# should remove runAsUser/runAsGroup/fsGroup (or set them to null) and omit seccompProfile.
-# Example for OpenShift (minimal, lets OpenShift assign UID):
-#   podSecurityContext:
-#     runAsNonRoot: true
-#     runAsUser: null
-#     runAsGroup: null
-#     fsGroup: null
-#     seccompProfile: null
-# To disable the pod security context entirely, set it to null:
-#   podSecurityContext: null
-podSecurityContext:
-  runAsNonRoot: true
-  runAsUser: 65534
-  runAsGroup: 65534
-  fsGroup: 65534
-  seccompProfile:
-    type: RuntimeDefault
-
-# Container-level security context.
-# The default settings are compatible with OpenShift's built-in restricted-v2 SCC
-# and do not normally need to be changed.
-# To disable the container security context entirely, set it to null:
-#   containerSecurityContext: null
-containerSecurityContext:
-  allowPrivilegeEscalation: false
-  readOnlyRootFilesystem: true
-  capabilities:
-    drop:
-      - ALL
-
-# Used if loading the secret from a file on disk.
+# MOVED in 4.0.0 to infoblox.credentials.hostPath.path. The chart fails to
+# render if secretVolume.hostPath is set. See docs/upgrading-to-v4.md.
 secretVolume:
   hostPath: ""
-  # hostPath: /etc/secrets/secrets.json
 
 service:
   type: ClusterIP
@@ -83,15 +110,12 @@ service:
   annotations: {}
 
 # Resource limits and requests for the webhook container
-# We recommend setting these for production deployments
 resources:
-  {}
-  # limits:
-  #   cpu: 100m
-  #   memory: 128Mi
-  # requests:
-  #   cpu: 50m
-  #   memory: 64Mi
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
 
 nodeSelector: {}
 
@@ -123,13 +147,42 @@ serviceMonitor:
   # scrapeTimeout: 10s
   # additionalLabels: {}
 
-# NetworkPolicy to restrict egress traffic
+# NetworkPolicy restricting the webhook's traffic. Strongly recommended:
+# it limits outbound connections to the Infoblox grid, the Kubernetes API
+# server and DNS. See docs/security-model.md.
 networkPolicy:
   enabled: false
-  # egressRules:
-  #   - to:
-  #       - ipBlock:
-  #           cidr: 10.0.0.0/8  # Your Infoblox server CIDR
-  #     ports:
-  #       - protocol: TCP
-  #         port: 443
+  # Required when enabled: CIDRs of the Infoblox grid members the webhook
+  # talks to. Traffic is allowed to infoblox.port. If you reach Infoblox
+  # through an in-cluster Service or proxy, NetworkPolicy sees the backend
+  # pod's address and port instead; add those with egressRules.
+  infobloxCIDRs: []
+  # - 10.20.30.40/32
+  # Required when enabled: CIDRs of the Kubernetes API server endpoints, as
+  # listed by `kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes`.
+  # (Pods reach the API through the `kubernetes` Service, and NetworkPolicy
+  # sees the endpoint addresses, not the Service IP.)
+  apiServer:
+    cidrs: []
+    # - 192.168.1.10/32
+    ports:
+      - 443
+      - 6443
+  # Peers allowed to resolve DNS. The default allows DNS to pods in any
+  # namespace (CoreDNS). Add an ipBlock for NodeLocal DNSCache, for example
+  # 169.254.20.10/32.
+  dnsPeers:
+    - namespaceSelector: {}
+  # Peers allowed to reach the webhook port. Empty allows any source, which is
+  # usually required because the API server calls the webhook from the host
+  # network. Requests are authenticated by the API server either way.
+  ingressFrom: []
+  # Additional egress rules, appended as-is.
+  egressRules: []
+
+# Helm test (`helm test`) settings.
+tests:
+  image:
+    repository: docker.io/curlimages/curl
+    tag: "8.20.0"
+    digest: sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a

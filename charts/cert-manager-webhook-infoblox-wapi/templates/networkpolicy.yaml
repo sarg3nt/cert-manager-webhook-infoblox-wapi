@@ -18,38 +18,47 @@ spec:
     - Ingress
     - Egress
   ingress:
-    # Allow traffic from cert-manager
-    - from:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: {{ .Values.certManager.namespace }}
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: kube-system
-      ports:
+    # The webhook port only. The API server usually calls the webhook from
+    # the host network, which namespace selectors do not match, so by default
+    # any source may connect; requests are still authenticated.
+    - ports:
         - protocol: TCP
           port: {{ .Values.service.port }}
+      {{- with .Values.networkPolicy.ingressFrom }}
+      from:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
   egress:
-    # Allow DNS resolution
+    # DNS
     - to:
-        - namespaceSelector: {}
+        {{- toYaml .Values.networkPolicy.dnsPeers | nindent 8 }}
       ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
           port: 53
-    # Allow access to Kubernetes API
+    # Kubernetes API server (endpoint addresses, not the Service IP)
     - to:
-        - namespaceSelector:
-            matchLabels:
-              kubernetes.io/metadata.name: default
+        {{- range .Values.networkPolicy.apiServer.cidrs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
+      ports:
+        {{- range .Values.networkPolicy.apiServer.ports }}
+        - protocol: TCP
+          port: {{ . }}
+        {{- end }}
+    # Infoblox grid
+    - to:
+        {{- range .Values.networkPolicy.infobloxCIDRs }}
+        - ipBlock:
+            cidr: {{ . }}
+        {{- end }}
       ports:
         - protocol: TCP
-          port: 443
-        - protocol: TCP
-          port: 6443
+          port: {{ .Values.infoblox.port }}
     {{- with .Values.networkPolicy.egressRules }}
-    # Custom egress rules (e.g., to Infoblox server)
+    # Additional egress rules
     {{- toYaml . | nindent 4 }}
     {{- end }}
 {{- end }}

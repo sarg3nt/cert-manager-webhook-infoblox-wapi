@@ -28,11 +28,6 @@ import (
 	"k8s.io/klog/v2"
 )
 
-// SecretPath is the file path where credentials are mounted, not actual credentials.
-const SecretPath = "/etc/secrets/creds.json" //nolint:gosec // G101: This is a file path, not hardcoded credentials
-
-// var _ webhook.Solver = (*customDNSProviderSolver)(nil)
-
 // GroupName is the API group name for the webhook, set via GROUP_NAME environment variable.
 var GroupName = os.Getenv("GROUP_NAME")
 
@@ -42,13 +37,27 @@ func main() {
 	}
 
 	klog.InfoS("CMI: GroupName is", "GroupName", GroupName)
+
+	op, err := loadOperatorConfig(os.Getenv)
+	if err != nil {
+		klog.ErrorS(err, "CMI: Invalid operator configuration")
+		os.Exit(1)
+	}
+	klog.InfoS("CMI: Operator configuration loaded",
+		"hostPinned", op.Host != "",
+		"viewPinned", op.View != "",
+		"sslVerify", op.SSLVerify,
+		"customCABundle", op.CAFile != "")
+	if !op.SSLVerify {
+		klog.InfoS("CMI: WARNING: TLS verification of the Infoblox server is disabled (infoblox.sslVerify=false)")
+	}
 	// This will register our custom DNS provider with the webhook serving
 	// library, making it available as an API under the provided groupName.
 	// You can register multiple DNS provider implementations with a single
 	// webhook, where the Name() method will be used to disambiguate between
 	// the different implementations.
 
-	cmd.RunWebhookServer(GroupName, &customDNSProviderSolver{})
+	cmd.RunWebhookServer(GroupName, &customDNSProviderSolver{op: op})
 }
 
 // Validate the customDNSProviderSolver satisfies the interface that cert manager expects.
@@ -66,6 +75,10 @@ type customDNSProviderSolver struct {
 	// 4. ensure your webhook's service account has the required RBAC role
 	//    assigned to it for interacting with the Kubernetes APIs you need.
 	client kubernetes.Interface
+
+	// op is the operator configuration from the Helm chart. It is trusted;
+	// the per-challenge Issuer config is not.
+	op operatorConfig
 }
 
 // customDNSProviderConfig is a structure that is used to decode into when
@@ -79,32 +92,24 @@ type customDNSProviderSolver struct {
 // If you do *not* require per-issuer or per-certificate configuration to be
 // provided to your webhook, you can skip decoding altogether in favour of
 // using CLI flags or similar to provide configuration.
-// You should not include sensitive information here. If credentials need to
-// be used by your provider here, you should reference a Kubernetes Secret
-// resource and fetch these credentials using a Kubernetes clientset.
+//
+// Anyone who can create an Issuer controls this config, so nothing in it is
+// trusted: see resolveConnection for how it is combined with the operator
+// configuration.
 type customDNSProviderConfig struct {
-	// Change the two fields below according to the format of the configuration
-	// to be decoded.
-	// These fields will be set by users in the
-	// `issuer.spec.acme.dns01.providers.webhook.config` field.
-
-	Host                string                   `json:"host"`
-	Port                string                   `json:"port"`
-	Version             string                   `json:"version"`
-	UsernameSecretRef   cmmeta.SecretKeySelector `json:"usernameSecretRef"`
-	PasswordSecretRef   cmmeta.SecretKeySelector `json:"passwordSecretRef"`
-	View                string                   `json:"view"`
-	SslVerify           bool                     `json:"sslVerify"`
-	HTTPRequestTimeout  int                      `json:"httpRequestTimeout"`
-	HTTPPoolConnections int                      `json:"httpPoolConnections"`
-	GetUserFromVolume   bool                     `json:"getUserFromVolume"`
-	TTL                 uint32                   `json:"ttl"`
-	UseTTL              bool                     `json:"useTtl"`
-}
-
-type usernamePassword struct {
-	Username string `json:"username"`
-	Password string `json:"password"`
+	Host              string                   `json:"host"`
+	Port              string                   `json:"port"`
+	Version           string                   `json:"version"`
+	UsernameSecretRef cmmeta.SecretKeySelector `json:"usernameSecretRef"`
+	PasswordSecretRef cmmeta.SecretKeySelector `json:"passwordSecretRef"`
+	View              string                   `json:"view"`
+	// SslVerify is a pointer so that "not set" can default to true.
+	SslVerify           *bool  `json:"sslVerify"`
+	HTTPRequestTimeout  int    `json:"httpRequestTimeout"`
+	HTTPPoolConnections int    `json:"httpPoolConnections"`
+	GetUserFromVolume   bool   `json:"getUserFromVolume"`
+	TTL                 uint32 `json:"ttl"`
+	UseTTL              bool   `json:"useTtl"`
 }
 
 // Name is used as the name for this DNS solver when referencing it on the ACME
@@ -131,7 +136,7 @@ func (c *customDNSProviderSolver) Present(ch *whapi.ChallengeRequest) error {
 	}
 
 	// Initialize ibclient
-	ib, err := c.getIbClient(&cfg, ch.ResourceNamespace)
+	ib, cs, err := c.getIbClient(&cfg, ch.ResourceNamespace, ch.AllowAmbientCredentials)
 	if err != nil {
 		klog.InfoS("CMI: Error getting Infoblox client", "error", err.Error())
 		return err
@@ -142,7 +147,7 @@ func (c *customDNSProviderSolver) Present(ch *whapi.ChallengeRequest) error {
 	klog.InfoS("CMI: Record name", "name", recordName)
 
 	klog.InfoS("CMI: Getting current txt record.", "key", ch.Key)
-	recordRef, err := c.GetTXTRecord(ib, recordName, ch.Key, cfg.View)
+	recordRef, err := c.GetTXTRecord(ib, recordName, ch.Key, cs.View)
 	klog.InfoS("CMI: Record ref after getting current txt record", "recordRef", recordRef)
 
 	if err != nil {
@@ -168,7 +173,7 @@ func (c *customDNSProviderSolver) Present(ch *whapi.ChallengeRequest) error {
 
 	// Create the TXT record
 	klog.InfoS("CMI: Creating TXT record", "name", recordName)
-	recordRef, err = c.CreateTXTRecord(ib, recordName, ch.Key, cfg.View, cfg.TTL, cfg.UseTTL)
+	recordRef, err = c.CreateTXTRecord(ib, recordName, ch.Key, cs.View, cfg.TTL, cfg.UseTTL)
 	klog.InfoS("CMI: Record ref after creating txt record", "recordRef", recordRef)
 
 	if err != nil {
@@ -196,7 +201,7 @@ func (c *customDNSProviderSolver) CleanUp(ch *whapi.ChallengeRequest) error {
 	}
 
 	// Initialize ibclient
-	ib, err := c.getIbClient(&cfg, ch.ResourceNamespace)
+	ib, cs, err := c.getIbClient(&cfg, ch.ResourceNamespace, ch.AllowAmbientCredentials)
 	if err != nil {
 		return err
 	}
@@ -204,7 +209,7 @@ func (c *customDNSProviderSolver) CleanUp(ch *whapi.ChallengeRequest) error {
 	// Find and delete TXT record
 	recordName := c.DeDot(ch.ResolvedFQDN)
 
-	recordRef, err := c.GetTXTRecord(ib, recordName, ch.Key, cfg.View)
+	recordRef, err := c.GetTXTRecord(ib, recordName, ch.Key, cs.View)
 	if err != nil {
 		return err
 	}
@@ -268,12 +273,8 @@ func loadConfig(cfgJSON *apiextensionsv1.JSON) (customDNSProviderConfig, error) 
 // applyDefaults sets default values for configuration fields that are zero/empty.
 // This follows Go best practice of explicit default handling.
 func applyDefaults(cfg *customDNSProviderConfig) {
-	if cfg.Port == "" {
-		cfg.Port = "443"
-	}
-	if cfg.Version == "" {
-		cfg.Version = "2.10"
-	}
+	// Host, port, version and view are resolved against the operator
+	// configuration in resolveConnection, which applies their defaults.
 	if cfg.HTTPRequestTimeout <= 0 {
 		cfg.HTTPRequestTimeout = 60
 	}
@@ -283,87 +284,87 @@ func applyDefaults(cfg *customDNSProviderConfig) {
 	if cfg.TTL == 0 {
 		cfg.TTL = 300
 	}
-	// UseTTL defaults to true if not explicitly set
-	// Note: this can't distinguish between false and unset with bool type
-	// For now, we'll assume it should default to true in getIbClient if needed
+	// UseTTL stays false unless set, so by default records use the zone's TTL.
 }
 
-// Initialize and return infoblox client connector
-// Configuration can be set in the webhook `config` section.
-// Two secretRefs are needed to securely pass infoblox credentials
-func (c *customDNSProviderSolver) getIbClient(cfg *customDNSProviderConfig, namespace string) (ibclient.IBConnector, error) {
-	var username, password string
-	hasConfig := false
+// getIbClient resolves the connection settings for one challenge, loads the
+// credentials they allow, and returns an Infoblox client.
+//
+// Platform credentials (getUserFromVolume) are only used when cert-manager
+// allows ambient credentials for the issuer, and only against the host the
+// operator pinned in the Helm chart. Secret credentials are read from the
+// Issuer's own namespace (or cert-manager's cluster resource namespace for a
+// ClusterIssuer).
+func (c *customDNSProviderSolver) getIbClient(cfg *customDNSProviderConfig, namespace string, allowAmbient bool) (ibclient.IBConnector, connectionSettings, error) {
+	cs, err := resolveConnection(cfg, &c.op, allowAmbient)
+	if err != nil {
+		return nil, cs, err
+	}
 
-	klog.InfoS("CMI: Getting Infoblox User Data")
-	if cfg.UsernameSecretRef.Key != "" && cfg.PasswordSecretRef.Key != "" {
-		klog.InfoS("CMI: Getting Infoblox User and Password from secret")
-		hasConfig = true
-		var err error
-		// Find secret credentials
+	var username, password string
+	if cs.UseVolumeCredentials {
+		klog.InfoS("CMI: Using platform credentials from the mounted Secret")
+		username, password, err = readVolumeCredentials(c.op.CredentialsDir)
+		if err != nil {
+			return nil, cs, err
+		}
+	} else {
+		klog.InfoS("CMI: Using credentials from Secret references", "namespace", namespace)
 		username, err = c.getSecret(cfg.UsernameSecretRef, namespace)
 		if err != nil {
-			return nil, err
+			return nil, cs, err
 		}
-
 		password, err = c.getSecret(cfg.PasswordSecretRef, namespace)
 		if err != nil {
-			return nil, err
+			return nil, cs, err
 		}
-		klog.InfoS("CMI: Infoblox User", "username", username)
 	}
 
-	if cfg.GetUserFromVolume && !hasConfig {
-		klog.InfoS("CMI: Getting Infoblox User and Password from volume")
-		hasConfig = true
-
-		if _, err := os.Stat(SecretPath); os.IsNotExist(err) {
-			return nil, fmt.Errorf("CMI: File %s does not exist", SecretPath)
-		}
-
-		fileData, err := os.ReadFile(SecretPath)
-		if err != nil {
-			return nil, err
-		}
-
-		var creds usernamePassword
-		if err := json.Unmarshal(fileData, &creds); err != nil {
-			return nil, err
-		}
-
-		username = creds.Username
-		password = creds.Password
-		klog.InfoS("CMI: Infoblox User", "username", username)
+	transportConfig, err := newTransportConfig(&cs, cfg.HTTPRequestTimeout, cfg.HTTPPoolConnections)
+	if err != nil {
+		return nil, cs, err
 	}
 
-	if !hasConfig {
-		return nil, fmt.Errorf("CMI: No secretRefs or secretPath provided")
-	}
-
-	// Initialize ibclient
 	hostConfig := ibclient.HostConfig{
-		Host:    cfg.Host,
-		Version: cfg.Version,
-		Port:    cfg.Port,
+		Scheme:  "https",
+		Host:    formatHost(cs.Host),
+		Version: cs.Version,
+		Port:    cs.Port,
 	}
-
-	// Initialize the auth config for ibclient
 	authConfig := ibclient.AuthConfig{
 		Username: username,
 		Password: password,
 	}
 
-	transportConfig := ibclient.NewTransportConfig(strconv.FormatBool(cfg.SslVerify), cfg.HTTPRequestTimeout, cfg.HTTPPoolConnections)
-	requestBuilder := &ibclient.WapiRequestBuilder{}
-	requestor := &ibclient.WapiHttpRequestor{}
-
-	ib, err := ibclient.NewConnector(hostConfig, authConfig, transportConfig, requestBuilder, requestor)
+	ib, err := ibclient.NewConnector(hostConfig, authConfig, transportConfig, &ibclient.WapiRequestBuilder{}, &ibclient.WapiHttpRequestor{})
 	if err != nil {
 		klog.InfoS("CMI: Error creating Infoblox client", "error", err.Error())
-		return nil, err
+		return nil, cs, err
 	}
 
-	return ib, nil
+	return ib, cs, nil
+}
+
+// newTransportConfig builds the ibclient transport configuration.
+//
+// ibclient's NewTransportConfig fails open: if the CA file it is given cannot
+// be read or parsed it logs the problem and returns a config with TLS
+// verification disabled. The CA bundle is therefore validated here first, and
+// the result is checked before it is used.
+func newTransportConfig(cs *connectionSettings, timeout, poolConnections int) (ibclient.TransportConfig, error) {
+	sslVerify := strconv.FormatBool(cs.SSLVerify)
+	if cs.SSLVerify && cs.CAFile != "" {
+		if _, err := loadCAPool(cs.CAFile); err != nil {
+			return ibclient.TransportConfig{}, err
+		}
+		sslVerify = cs.CAFile
+	}
+
+	tc := ibclient.NewTransportConfig(sslVerify, timeout, poolConnections)
+	if tc.SslVerify != cs.SSLVerify {
+		return ibclient.TransportConfig{}, errors.New("cannot build the TLS configuration for the Infoblox connection")
+	}
+	return tc, nil
 }
 
 // Resolve the value of a secret given a SecretKeySelector with name and key parameters

@@ -37,8 +37,13 @@ FROM scratch
 LABEL org.opencontainers.image.source="https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi"
 LABEL org.opencontainers.image.description="cert-manager Infoblox WAPI Webhook"
 LABEL org.opencontainers.image.licenses="Apache-2.0"
-# Removes upgrade artifacts to make the image smaller
-ADD https://curl.se/ca/cacert.pem /etc/ssl/certs/ca-certificates.crt
+# Public CA roots, used when the Infoblox server has a publicly trusted
+# certificate. Taken from the digest-pinned build image (Debian's
+# ca-certificates package) rather than downloaded at build time, so the trust
+# store is fixed by the pinned digest above.
+COPY --from=build_deps /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /workspace/webhook /webhook
+USER 65534:65534
 
-ENTRYPOINT ["/webhook", "-v=4"]
+# Log verbosity is set with --v by the Helm chart (value: logLevel).
+ENTRYPOINT ["/webhook"]
