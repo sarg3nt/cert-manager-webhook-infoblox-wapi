@@ -2,6 +2,29 @@ apiVersion: v1
 entries:
   cert-manager-webhook-infoblox-wapi:
   - apiVersion: v2
+    appVersion: 3.0.10
+    created: "2026-12-16T21:15:01.864690025Z"
+    description: Cert-manager webhook for interacting with InfoBlox WAPI servers
+    digest: 1f08181de6cef8b52d32036177ae70937bb8b382aadc8f11491fb322bb0e5934
+    home: https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi
+    keywords:
+    - cert-manager
+    - webhook
+    - letsencrypt
+    - acme
+    - dns01
+    - infoblox
+    maintainers:
+    - email: dave@sarg3.net
+      name: Dave Sargent
+    name: cert-manager-webhook-infoblox-wapi
+    sources:
+    - https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi
+    type: application
+    urls:
+    - https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/releases/download/cert-manager-webhook-infoblox-wapi-3.0.10/cert-manager-webhook-infoblox-wapi-3.0.10.tgz
+    version: 3.0.10
+  - apiVersion: v2
     appVersion: 3.0.9
     created: "2026-11-12T22:22:54.002155643Z"
     description: Cert-manager webhook for interacting with InfoBlox WAPI servers
@@ -473,4 +496,4 @@ entries:
     urls:
     - https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/releases/download/cert-manager-webhook-infoblox-wapi-1.6.0/cert-manager-webhook-infoblox-wapi-1.6.0.tgz
     version: 1.6.0
-generated: "2026-11-12T22:22:54.002614384Z"
+generated: "2026-12-16T21:15:01.864773457Z"
