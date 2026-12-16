@@ -16,7 +16,6 @@ import (
 	"time"
 
 	ibclient "github.com/infobloxopen/infoblox-go-client/v2"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -25,6 +24,7 @@ import (
 	whapi "github.com/cert-manager/cert-manager/pkg/acme/webhook/apis/acme/v1alpha1"
 	"github.com/cert-manager/cert-manager/pkg/acme/webhook/cmd"
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	apiextensionsv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 	"k8s.io/klog/v2"
 )
 
@@ -404,8 +404,7 @@ func (c *customDNSProviderSolver) GetTXTRecord(ib ibclient.IBConnector, name str
 	}
 
 	// No records found - check if it's a NotFoundError (expected) or real error
-	var notFoundErr *ibclient.NotFoundError
-	if errors.As(err, &notFoundErr) {
+	if _, ok := errors.AsType[*ibclient.NotFoundError](err); ok {
 		klog.InfoS("CMI: No TXT record found. This can be normal for the first run.")
 		return "", nil
 	}
