@@ -32,6 +32,8 @@ Version 4.0 closes this:
 
 Upgrade every 3.x installation, and treat the Infoblox account as possibly exposed if untrusted users could create Issuers in your cluster: rotate its password after you upgrade.
 
+This issue was reported privately by ozgun kultekin of wakefield ([wakefield.co](https://wakefield.co)). Thank you.
+
 ## What Changed
 
 | Area                        | 3.x                                                                                                       | 4.0                                                                                                                                                   |
