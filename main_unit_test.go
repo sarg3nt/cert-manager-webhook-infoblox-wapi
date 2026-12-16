@@ -9,11 +9,10 @@ import (
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	corev1 "k8s.io/api/core/v1"
-	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 
 	cmmeta "github.com/cert-manager/cert-manager/pkg/apis/meta/v1"
+	apiextensionsv1 "k8s.io/apiextensions-api/pkg/apis/apiextensions/v1"
 )
 
 // TestName verifies the solver name is correct
@@ -222,10 +221,8 @@ func TestLoadConfig_WithDefaults(t *testing.T) {
 func TestGetSecret(t *testing.T) {
 	// Create fake clientset with a test secret
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "test-secret",
-			Namespace: "test-namespace",
-		},
+		Name:      "test-secret",
+		Namespace: "test-namespace",
 		Data: map[string][]byte{
 			"username": []byte("testuser"),
 			"password": []byte("testpass\n"), // with newline to test trimming
@@ -312,10 +309,8 @@ func TestGetSecret(t *testing.T) {
 func TestGetIbClient_WithSecretRefs(t *testing.T) {
 	// Create fake clientset with credentials
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "infoblox-creds",
-			Namespace: "test-namespace",
-		},
+		Name:      "infoblox-creds",
+		Namespace: "test-namespace",
 		Data: map[string][]byte{
 			"username": []byte("admin"),
 			"password": []byte("secret123"),
@@ -407,10 +402,8 @@ func TestGetIbClient_VolumeFileNotFound(t *testing.T) {
 // TestGetIbClient_WithDefaultsFromLoadConfig tests that defaults from loadConfig work with getIbClient
 func TestGetIbClient_WithDefaultsFromLoadConfig(t *testing.T) {
 	secret := &corev1.Secret{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "infoblox-creds",
-			Namespace: "test-namespace",
-		},
+		Name:      "infoblox-creds",
+		Namespace: "test-namespace",
 		Data: map[string][]byte{
 			"username": []byte("admin"),
 			"password": []byte("secret123"),
