@@ -1,50 +1,54 @@
-🎉 {{ include "webhook.fullname" . }} has been successfully installed!
+{{ include "webhook.fullname" . }} {{ .Chart.AppVersion }} has been installed.
 
-📋 NEXT STEPS:
+Upgrading from 3.x? Read docs/upgrading-to-v4.md: credential and TLS defaults changed.
+{{- if not .Values.infoblox.host }}
 
-1. Verify the webhook is running:
+WARNING: infoblox.host is not set. Issuers choose which host the webhook
+connects to. In a cluster shared by several teams, set infoblox.host (and
+infoblox.view) so that no Issuer can point the webhook somewhere else.
+{{- end }}
+{{- if not .Values.infoblox.sslVerify }}
+
+WARNING: infoblox.sslVerify is false. The webhook does not verify the Infoblox
+server's certificate, so Infoblox credentials can be intercepted. Supply a CA
+bundle (infoblox.caBundle) and turn verification back on.
+{{- end }}
+{{- if not .Values.networkPolicy.enabled }}
+
+NOTE: networkPolicy.enabled is false. Enabling it limits the webhook's outbound
+traffic to the Infoblox grid, the API server and DNS.
+{{- end }}
+
+NEXT STEPS
+
+1. Check the webhook is running:
    kubectl get pods -n {{ .Release.Namespace }} -l app={{ include "webhook.name" . }}
 
-2. Check the webhook logs:
-   kubectl logs -n {{ .Release.Namespace }} -l app={{ include "webhook.name" . }}
+2. Create an issuer that uses the webhook (groupName: {{ .Values.groupName }},
+   solverName: infoblox-wapi).
+{{- if .Values.infoblox.credentials.existingSecret }}
 
-3. Create an Issuer or ClusterIssuer that uses this webhook. Example:
+   Platform credentials are mounted from Secret {{ .Values.infoblox.credentials.existingSecret }}.
+   A ClusterIssuer uses them with:
 
-   apiVersion: cert-manager.io/v1
-   kind: ClusterIssuer
-   metadata:
-     name: letsencrypt-production
-   spec:
-     acme:
-       email: your-email@example.com
-       server: https://acme-v02.api.letsencrypt.org/directory
-       privateKeySecretRef:
-         name: letsencrypt-account-key
-       solvers:
-       - dns01:
-           webhook:
-             groupName: {{ .Values.groupName }}
-             solverName: infoblox-wapi
-             config:
-               host: your-infoblox-server.example.com
-               view: "Your DNS View"
-               usernameSecretRef:
-                 name: infoblox-credentials
-                 key: username
-               passwordSecretRef:
-                 name: infoblox-credentials
-                 key: password
+     config:
+       getUserFromVolume: true
 
-4. Don't forget to create the Infoblox credentials secret:
-   kubectl create secret generic infoblox-credentials \
-     -n {{ .Release.Namespace }} \
-     --from-literal=username=YOUR_USERNAME \
-     --from-literal=password=YOUR_PASSWORD
+   Namespaced Issuers cannot use them. Each team's Issuer references its own
+   Secret with usernameSecretRef / passwordSecretRef instead.
+{{- else }}
 
-📚 For more information, visit:
-   https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi
+   Each Issuer references a Secret with the Infoblox username and password:
 
-⚙️  Configuration:
-   - Group Name: {{ .Values.groupName }}
-   - Namespace: {{ .Release.Namespace }}
-   - Replicas: {{ .Values.replicaCount }}
+     config:
+{{- if not .Values.infoblox.host }}
+       host: your-infoblox-server.example.com
+{{- end }}
+       usernameSecretRef: {name: infoblox-credentials, key: username}
+       passwordSecretRef: {name: infoblox-credentials, key: password}
+
+   The Secret lives in the Issuer's namespace, or in cert-manager's cluster
+   resource namespace ({{ .Values.certManager.namespace }} by default) for a ClusterIssuer.
+{{- end }}
+
+Documentation: https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi

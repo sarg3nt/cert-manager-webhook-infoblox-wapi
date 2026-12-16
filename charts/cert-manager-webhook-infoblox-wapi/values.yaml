@@ -23,7 +23,53 @@ image:
   repository: ghcr.io/sarg3nt/cert-manager-webhook-infoblox-wapi
   # Override the image tag whose default is the chart appVersion.
   tag: ""
+  # Optional image digest (sha256:...). When set, the image is pulled by
+  # digest and the tag is ignored.
+  digest: ""
   pullPolicy: IfNotPresent
+
+# Webhook log verbosity (klog --v). 2 is normal operation; 4 or higher is
+# useful when debugging and is very chatty.
+logLevel: 2
+
+# Connection to the Infoblox grid, set by the platform operator.
+# Values here cannot be changed by the authors of Issuers or ClusterIssuers.
+# See docs/security-model.md.
+infoblox:
+  # Infoblox grid host (FQDN or IP). Recommended. When set, every challenge
+  # connects to this host, port and WAPI version; Issuers may leave host,
+  # port and version out, or repeat these values, but cannot change them.
+  # Required when infoblox.credentials.existingSecret is set.
+  host: ""
+  # Only used when host is set.
+  port: 443
+  # Only used when host is set.
+  wapiVersion: "2.10"
+  # Optional. When set, every challenge uses this DNS view and Issuers cannot
+  # choose another.
+  view: ""
+  # Verify the Infoblox server's TLS certificate. Leave this on. Turn it off
+  # only temporarily, see docs/infoblox-tls.md.
+  sslVerify: true
+  # Optional CA bundle (PEM) used to verify the Infoblox certificate, for grids
+  # whose certificate is not issued by a public CA. When set it replaces the
+  # public CA roots in the image. Set at most one of configMap or secret.
+  # See docs/infoblox-tls.md (including trust-manager).
+  caBundle:
+    configMap:
+      name: ""
+      key: ca.crt
+    secret:
+      name: ""
+      key: ca.crt
+  # Platform credentials: an existing Secret in the release namespace with the
+  # Infoblox username and password. They are mounted into the webhook and can
+  # only be used by ClusterIssuers that set getUserFromVolume: true (or by
+  # Issuers if cert-manager runs with --issuer-ambient-credentials).
+  credentials:
+    existingSecret: ""
+    usernameKey: username
+    passwordKey: password
 
 # Optionally specify image pull secrets for private registries
 imagePullSecrets: []
@@ -67,10 +113,11 @@ containerSecurityContext:
     drop:
       - ALL
 
-# Used if loading the secret from a file on disk.
+# REMOVED in 4.0.0. Credentials can no longer be read from a hostPath file.
+# Use infoblox.credentials.existingSecret instead; the chart fails to render
+# if secretVolume.hostPath is set. See docs/upgrading-to-v4.md.
 secretVolume:
   hostPath: ""
-  # hostPath: /etc/secrets/secrets.json
 
 service:
   type: ClusterIP
@@ -83,15 +130,12 @@ service:
   annotations: {}
 
 # Resource limits and requests for the webhook container
-# We recommend setting these for production deployments
 resources:
-  {}
-  # limits:
-  #   cpu: 100m
-  #   memory: 128Mi
-  # requests:
-  #   cpu: 50m
-  #   memory: 64Mi
+  requests:
+    cpu: 25m
+    memory: 64Mi
+  limits:
+    memory: 256Mi
 
 nodeSelector: {}
 
@@ -123,13 +167,42 @@ serviceMonitor:
   # scrapeTimeout: 10s
   # additionalLabels: {}
 
-# NetworkPolicy to restrict egress traffic
+# NetworkPolicy restricting the webhook's traffic. Strongly recommended:
+# it limits outbound connections to the Infoblox grid, the Kubernetes API
+# server and DNS. See docs/security-model.md.
 networkPolicy:
   enabled: false
-  # egressRules:
-  #   - to:
-  #       - ipBlock:
-  #           cidr: 10.0.0.0/8  # Your Infoblox server CIDR
-  #     ports:
-  #       - protocol: TCP
-  #         port: 443
+  # Required when enabled: CIDRs of the Infoblox grid members the webhook
+  # talks to. Traffic is allowed to infoblox.port. If you reach Infoblox
+  # through an in-cluster Service or proxy, NetworkPolicy sees the backend
+  # pod's address and port instead; add those with egressRules.
+  infobloxCIDRs: []
+  # - 10.20.30.40/32
+  # Required when enabled: CIDRs of the Kubernetes API server endpoints, as
+  # listed by `kubectl get endpointslices -n default -l kubernetes.io/service-name=kubernetes`.
+  # (Pods reach the API through the `kubernetes` Service, and NetworkPolicy
+  # sees the endpoint addresses, not the Service IP.)
+  apiServer:
+    cidrs: []
+    # - 192.168.1.10/32
+    ports:
+      - 443
+      - 6443
+  # Peers allowed to resolve DNS. The default allows DNS to pods in any
+  # namespace (CoreDNS). Add an ipBlock for NodeLocal DNSCache, for example
+  # 169.254.20.10/32.
+  dnsPeers:
+    - namespaceSelector: {}
+  # Peers allowed to reach the webhook port. Empty allows any source, which is
+  # usually required because the API server calls the webhook from the host
+  # network. Requests are authenticated by the API server either way.
+  ingressFrom: []
+  # Additional egress rules, appended as-is.
+  egressRules: []
+
+# Helm test (`helm test`) settings.
+tests:
+  image:
+    repository: docker.io/curlimages/curl
+    tag: "8.20.0"
+    digest: sha256:b3f1fb2a51d923260350d21b8654bbc607164a987e2f7c84a0ac199a67df812a

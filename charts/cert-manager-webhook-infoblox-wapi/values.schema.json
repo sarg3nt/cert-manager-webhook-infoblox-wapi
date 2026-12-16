@@ -82,6 +82,11 @@
             "Never"
           ],
           "default": "IfNotPresent"
+        },
+        "digest": {
+          "type": "string",
+          "description": "Image digest (sha256:...). Takes precedence over tag when set.",
+          "pattern": "^(sha256:[a-f0-9]{64})?$"
         }
       },
       "required": [
@@ -141,17 +146,19 @@
         "allowPrivilegeEscalation": false,
         "readOnlyRootFilesystem": true,
         "capabilities": {
-          "drop": ["ALL"]
+          "drop": [
+            "ALL"
+          ]
         }
       }
     },
     "secretVolume": {
       "type": "object",
-      "description": "Configuration for loading secrets from a host path",
+      "description": "REMOVED in 4.0.0. Setting hostPath fails the install; use infoblox.credentials.existingSecret.",
       "properties": {
         "hostPath": {
           "type": "string",
-          "description": "Path on the host to mount for secrets"
+          "description": "Must be empty. hostPath credentials were removed in 4.0.0."
         }
       }
     },
@@ -304,14 +311,165 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Enable NetworkPolicy",
           "default": false
+        },
+        "infobloxCIDRs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Infoblox grid CIDRs. Required when enabled."
+        },
+        "apiServer": {
+          "type": "object",
+          "properties": {
+            "cidrs": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "API server endpoint CIDRs. Required when enabled."
+            },
+            "ports": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 65535
+              }
+            }
+          }
+        },
+        "dnsPeers": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "NetworkPolicy peers allowed for DNS."
+        },
+        "ingressFrom": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          },
+          "description": "NetworkPolicy peers allowed to reach the webhook port. Empty allows any source."
         },
         "egressRules": {
           "type": "array",
-          "description": "Egress rules for NetworkPolicy",
           "items": {
             "type": "object"
+          },
+          "description": "Additional egress rules."
+        }
+      }
+    },
+    "logLevel": {
+      "type": "integer",
+      "description": "Webhook log verbosity (klog --v).",
+      "minimum": 0,
+      "maximum": 10,
+      "default": 2
+    },
+    "infoblox": {
+      "type": "object",
+      "description": "Infoblox connection settings controlled by the platform operator. Issuers cannot override them.",
+      "additionalProperties": false,
+      "properties": {
+        "host": {
+          "type": "string",
+          "description": "Infoblox grid host. When set, pins host, port and WAPI version for every challenge. Required with credentials.existingSecret.",
+          "pattern": "^([A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?(\\.[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?)*|[0-9A-Fa-f:.]+)?$"
+        },
+        "port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 443
+        },
+        "wapiVersion": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+(\\.[0-9]+)?$",
+          "default": "2.10"
+        },
+        "view": {
+          "type": "string",
+          "description": "Pins the DNS view for every challenge when set."
+        },
+        "sslVerify": {
+          "type": "boolean",
+          "default": true,
+          "description": "Verify the Infoblox TLS certificate."
+        },
+        "caBundle": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Optional PEM CA bundle that replaces the public roots for the Infoblox connection.",
+          "properties": {
+            "configMap": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            },
+            "secret": {
+              "type": "object",
+              "properties": {
+                "name": {
+                  "type": "string"
+                },
+                "key": {
+                  "type": "string",
+                  "minLength": 1
+                }
+              },
+              "additionalProperties": false
+            }
+          }
+        },
+        "credentials": {
+          "type": "object",
+          "additionalProperties": false,
+          "description": "Platform credentials mounted from an existing Secret in the release namespace.",
+          "properties": {
+            "existingSecret": {
+              "type": "string"
+            },
+            "usernameKey": {
+              "type": "string",
+              "minLength": 1,
+              "default": "username"
+            },
+            "passwordKey": {
+              "type": "string",
+              "minLength": 1,
+              "default": "password"
+            }
+          }
+        }
+      }
+    },
+    "tests": {
+      "type": "object",
+      "properties": {
+        "image": {
+          "type": "object",
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "tag": {
+              "type": "string"
+            },
+            "digest": {
+              "type": "string"
+            }
           }
         }
       }

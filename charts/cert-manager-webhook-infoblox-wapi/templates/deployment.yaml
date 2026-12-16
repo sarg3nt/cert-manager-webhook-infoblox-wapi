@@ -1,3 +1,4 @@
+{{- include "webhook.validateValues" . }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -25,6 +26,7 @@ spec:
       {{- end }}
     spec:
       serviceAccountName: {{ include "webhook.fullname" . }}
+      enableServiceLinks: false
       {{- with .Values.imagePullSecrets }}
       imagePullSecrets:
         {{- toYaml . | nindent 8 }}
@@ -35,7 +37,7 @@ spec:
       {{- end }}
       containers:
         - name: {{ .Chart.Name }}
-          image: "{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+          image: {{ include "webhook.image" . | quote }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           {{- with .Values.containerSecurityContext }}
           securityContext:
@@ -45,9 +47,34 @@ spec:
             - --tls-cert-file=/tls/tls.crt
             - --tls-private-key-file=/tls/tls.key
             - --secure-port={{ .Values.service.port }}
+            - --v={{ .Values.logLevel }}
           env:
             - name: GROUP_NAME
               value: {{ .Values.groupName | quote }}
+            {{- with .Values.infoblox }}
+            {{- if .host }}
+            - name: INFOBLOX_HOST
+              value: {{ .host | quote }}
+            - name: INFOBLOX_PORT
+              value: {{ .port | quote }}
+            - name: INFOBLOX_WAPI_VERSION
+              value: {{ .wapiVersion | quote }}
+            {{- end }}
+            {{- if .view }}
+            - name: INFOBLOX_VIEW
+              value: {{ .view | quote }}
+            {{- end }}
+            - name: INFOBLOX_SSL_VERIFY
+              value: {{ .sslVerify | quote }}
+            {{- end }}
+            {{- if include "webhook.caBundleKey" . }}
+            - name: INFOBLOX_CA_FILE
+              value: /etc/infoblox/ca/{{ include "webhook.caBundleKey" . }}
+            {{- end }}
+            {{- if .Values.infoblox.credentials.existingSecret }}
+            - name: INFOBLOX_CREDENTIALS_DIR
+              value: /etc/infoblox/credentials
+            {{- end }}
           ports:
             - name: https
               containerPort: {{ .Values.service.port }}
@@ -83,19 +110,52 @@ spec:
             - name: certs
               mountPath: /tls
               readOnly: true
-            {{- if .Values.secretVolume.hostPath }}
-            - name: secret-volume
-              mountPath: /etc/secrets/creds.json
+            {{- if .Values.infoblox.credentials.existingSecret }}
+            - name: infoblox-credentials
+              mountPath: /etc/infoblox/credentials
               readOnly: true
             {{- end }}
+            {{- if include "webhook.caBundleKey" . }}
+            - name: infoblox-ca
+              mountPath: /etc/infoblox/ca
+              readOnly: true
+            {{- end }}
+          {{- with .Values.resources }}
           resources:
-{{ toYaml .Values.resources | indent 12 }}
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
       volumes:
-        {{- if .Values.secretVolume.hostPath }}
-        - name: secret-volume
-          hostPath:
-            path: {{ .Values.secretVolume.hostPath }}
-            type: FileOrCreate
+        {{- with .Values.infoblox.credentials }}
+        {{- if .existingSecret }}
+        - name: infoblox-credentials
+          secret:
+            secretName: {{ .existingSecret }}
+            # 0440: owned by root with the pod's fsGroup (or GID 0 on
+            # OpenShift), so the non-root webhook user can read it.
+            defaultMode: 0440
+            items:
+              - key: {{ .usernameKey }}
+                path: username
+              - key: {{ .passwordKey }}
+                path: password
+        {{- end }}
+        {{- end }}
+        {{- with .Values.infoblox.caBundle }}
+        {{- if .configMap.name }}
+        - name: infoblox-ca
+          configMap:
+            name: {{ .configMap.name }}
+            items:
+              - key: {{ .configMap.key }}
+                path: {{ .configMap.key }}
+        {{- else if .secret.name }}
+        - name: infoblox-ca
+          secret:
+            secretName: {{ .secret.name }}
+            items:
+              - key: {{ .secret.key }}
+                path: {{ .secret.key }}
+        {{- end }}
         {{- end }}
         - name: certs
           secret:

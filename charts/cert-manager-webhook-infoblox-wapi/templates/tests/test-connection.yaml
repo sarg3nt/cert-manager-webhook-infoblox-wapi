@@ -4,7 +4,7 @@ metadata:
   name: {{ include "webhook.fullname" . }}-test
   namespace: {{ .Release.Namespace }}
   labels:
-    app: {{ include "webhook.name" . }}
+    app: {{ include "webhook.name" . }}-test
     chart: {{ include "webhook.chart" . }}
     release: {{ .Release.Name }}
     heritage: {{ .Release.Service }}
@@ -13,13 +13,36 @@ metadata:
     "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
 spec:
   restartPolicy: Never
+  automountServiceAccountToken: false
+  {{- with .Values.podSecurityContext }}
+  securityContext:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   containers:
     - name: webhook-test
-      image: curlimages/curl:latest
+      {{- with .Values.tests.image }}
+      image: "{{ .repository }}{{ if .digest }}@{{ .digest }}{{ else }}:{{ .tag }}{{ end }}"
+      {{- end }}
+      {{- with .Values.containerSecurityContext }}
+      securityContext:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
       command: ['sh', '-c']
       args:
         - |
           echo "Testing webhook health endpoint..."
-          curl -k -s -o /dev/null -w "%{http_code}" \
+          curl --fail --silent --show-error --output /dev/null \
+            --cacert /tls/ca.crt \
             https://{{ include "webhook.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}/healthz \
-            | grep -q "200" && echo "✓ Webhook is healthy" || (echo "✗ Webhook health check failed" && exit 1)
+            && echo "Webhook is healthy" || (echo "Webhook health check failed" && exit 1)
+      volumeMounts:
+        - name: ca
+          mountPath: /tls
+          readOnly: true
+  volumes:
+    - name: ca
+      secret:
+        secretName: {{ include "webhook.servingCertificate" . }}
+        items:
+          - key: ca.crt
+            path: ca.crt
