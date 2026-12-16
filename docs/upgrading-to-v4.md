@@ -111,7 +111,7 @@ In 3.x the platform credentials were a JSON file on each node. The webhook used 
 }
 ```
 
-4.0 can read the same file, or the credentials can move. Before you choose, read [Where Platform Credentials Live](security-model.md#where-platform-credentials-live). It explains who can read the credentials with each option. A file on the nodes can be read by anyone who can create a pod that mounts host paths, which in a cluster without Pod Security enforcement includes every user who can create pods in any namespace, whatever the webhook does.
+4.0 can read the same file, or the credentials can move. Before you choose, read [Where Platform Credentials Live](security-model.md#where-platform-credentials-live). It explains who can read the credentials with each option. A file on the nodes can be read by anyone who can create a pod that mounts host paths, which in a cluster without Pod Security Admission enforcement (the successor to PodSecurityPolicy) or an equivalent policy includes every user who can create pods in any namespace, whatever the webhook does.
 
 #### Option A: Keep the File on the Nodes
 
