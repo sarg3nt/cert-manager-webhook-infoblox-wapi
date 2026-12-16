@@ -1,5 +1,21 @@
 # Cert Manager Webhook Infoblox Wapi Release Notes
 
+## [3.0.11](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/compare/v3.0.10...v3.0.11) (2026-12-16)
+
+
+### 🐛 Bug Fixes
+
+* **lint:** migrate to k8s.io/apiextensions-api for JSON type ([4d9305f](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/4d9305f63eeee8b23943df9b8b4a9d4616e146f4))
+
+
+### 🧹 Maintenance
+
+* align Go toolchain on 1.27.3 across go.mod, CI and mise ([8602b38](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/8602b382de4252211de67fd876ca32dac812357b))
+* **deps:** update Go dependencies (k8s v0.38, cert-manager v1.21.3, Go 1.27.3) ([135e396](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/135e39605282fa35a84607c03f46b1c68236e4a1))
+* **deps:** update Go dependencies to latest compatible versions ([9a51df2](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/9a51df235acf1e3d3b9c9dcb30985d6cf29f4bdb))
+* **release:** sync Release Please manifest and chart to 3.0.10 ([2b0a2bf](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/2b0a2bfddb99b82ec44f61849f868b42e527b103))
+* **release:** sync Release Please manifest and chart to 3.0.10 ([f074050](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/f074050507a09d0cea9514dd87681986fa2209de))
+
 ## [3.0.9](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/compare/v3.0.8...v3.0.9) (2026-11-12)
 
 
