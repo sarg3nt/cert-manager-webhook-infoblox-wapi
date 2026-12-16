@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"os"
 	"path/filepath"
 	"testing"
@@ -92,7 +91,8 @@ func TestLoadConfig_Valid(t *testing.T) {
 	assert.Equal(t, "8443", cfg.Port)
 	assert.Equal(t, "2.11", cfg.Version)
 	assert.Equal(t, "Internal", cfg.View)
-	assert.True(t, cfg.SslVerify)
+	require.NotNil(t, cfg.SslVerify)
+	assert.True(t, *cfg.SslVerify)
 	assert.Equal(t, 90, cfg.HTTPRequestTimeout)
 	assert.Equal(t, 20, cfg.HTTPPoolConnections)
 	assert.Equal(t, uint32(600), cfg.TTL)
@@ -126,7 +126,9 @@ func TestLoadConfig_InvalidJSON(t *testing.T) {
 	assert.Contains(t, err.Error(), "Error decoding solver config")
 }
 
-// TestApplyDefaults tests that defaults are correctly applied
+// TestApplyDefaults tests that defaults are correctly applied. Host, port,
+// version and view are not defaulted here: resolveConnection handles them so
+// that it can tell "not set" apart from "set to the default".
 func TestApplyDefaults(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -137,8 +139,6 @@ func TestApplyDefaults(t *testing.T) {
 			name:  "all empty values get defaults",
 			input: customDNSProviderConfig{},
 			expected: customDNSProviderConfig{
-				Port:                "443",
-				Version:             "2.10",
 				HTTPRequestTimeout:  60,
 				HTTPPoolConnections: 10,
 				TTL:                 300,
@@ -162,14 +162,12 @@ func TestApplyDefaults(t *testing.T) {
 			},
 		},
 		{
-			name: "partial config gets remaining defaults",
+			name: "port and version are left unset",
 			input: customDNSProviderConfig{
-				Port:    "8443",
-				Version: "2.11",
+				Host: "infoblox.example.com",
 			},
 			expected: customDNSProviderConfig{
-				Port:                "8443",
-				Version:             "2.11",
+				Host:                "infoblox.example.com",
 				HTTPRequestTimeout:  60,
 				HTTPPoolConnections: 10,
 				TTL:                 300,
@@ -181,8 +179,6 @@ func TestApplyDefaults(t *testing.T) {
 				HTTPRequestTimeout: -10,
 			},
 			expected: customDNSProviderConfig{
-				Port:                "443",
-				Version:             "2.10",
 				HTTPRequestTimeout:  60,
 				HTTPPoolConnections: 10,
 				TTL:                 300,
@@ -209,9 +205,11 @@ func TestLoadConfig_WithDefaults(t *testing.T) {
 
 	require.NoError(t, err)
 	assert.Equal(t, "infoblox.example.com", cfg.Host)
+	// Port and version are defaulted later, in resolveConnection
+	assert.Empty(t, cfg.Port)
+	assert.Empty(t, cfg.Version)
+	assert.Nil(t, cfg.SslVerify)
 	// Check defaults were applied
-	assert.Equal(t, "443", cfg.Port)
-	assert.Equal(t, "2.10", cfg.Version)
 	assert.Equal(t, 60, cfg.HTTPRequestTimeout)
 	assert.Equal(t, 10, cfg.HTTPPoolConnections)
 	assert.Equal(t, uint32(300), cfg.TTL)
@@ -305,9 +303,21 @@ func TestGetSecret(t *testing.T) {
 	}
 }
 
+func secretRefConfig(name string) customDNSProviderConfig {
+	return customDNSProviderConfig{
+		UsernameSecretRef: cmmeta.SecretKeySelector{
+			LocalObjectReference: cmmeta.LocalObjectReference{Name: name},
+			Key:                  "username",
+		},
+		PasswordSecretRef: cmmeta.SecretKeySelector{
+			LocalObjectReference: cmmeta.LocalObjectReference{Name: name},
+			Key:                  "password",
+		},
+	}
+}
+
 // TestGetIbClient_WithSecretRefs tests client initialization with secret references
 func TestGetIbClient_WithSecretRefs(t *testing.T) {
-	// Create fake clientset with credentials
 	secret := &corev1.Secret{
 		Name:      "infoblox-creds",
 		Namespace: "test-namespace",
@@ -318,37 +328,46 @@ func TestGetIbClient_WithSecretRefs(t *testing.T) {
 	}
 
 	fakeClient := fake.NewClientset(secret)
-	solver := &customDNSProviderSolver{client: fakeClient}
+	solver := &customDNSProviderSolver{client: fakeClient, op: operatorConfig{SSLVerify: true}}
 
-	cfg := customDNSProviderConfig{
-		Host:    "infoblox.example.com",
-		Port:    "443",
-		Version: "2.10",
-		UsernameSecretRef: cmmeta.SecretKeySelector{
-			LocalObjectReference: cmmeta.LocalObjectReference{
-				Name: "infoblox-creds",
-			},
-			Key: "username",
-		},
-		PasswordSecretRef: cmmeta.SecretKeySelector{
-			LocalObjectReference: cmmeta.LocalObjectReference{
-				Name: "infoblox-creds",
-			},
-			Key: "password",
-		},
-		HTTPRequestTimeout:  60,
-		HTTPPoolConnections: 10,
-	}
+	cfg := secretRefConfig("infoblox-creds")
+	cfg.Host = "infoblox.example.com"
+	cfg.HTTPRequestTimeout = 60
+	cfg.HTTPPoolConnections = 10
 
-	ib, err := solver.getIbClient(&cfg, "test-namespace")
+	ib, cs, err := solver.getIbClient(&cfg, "test-namespace", false)
 
 	require.NoError(t, err)
 	assert.NotNil(t, ib)
+	assert.False(t, cs.UseVolumeCredentials)
+	assert.True(t, cs.SSLVerify, "TLS verification must default to on")
+}
+
+// TestGetIbClient_SecretInOtherNamespace verifies Secret refs are only
+// resolved in the namespace cert-manager passes for the issuer.
+func TestGetIbClient_SecretInOtherNamespace(t *testing.T) {
+	secret := &corev1.Secret{
+		Name:      "infoblox-creds",
+		Namespace: "cert-manager",
+		Data: map[string][]byte{
+			"username": []byte("admin"),
+			"password": []byte("secret123"),
+		},
+	}
+	solver := &customDNSProviderSolver{client: fake.NewClientset(secret), op: operatorConfig{SSLVerify: true}}
+
+	cfg := secretRefConfig("infoblox-creds")
+	cfg.Host = "infoblox.example.com"
+
+	_, _, err := solver.getIbClient(&cfg, "tenant-a", false)
+
+	require.Error(t, err)
+	assert.Contains(t, err.Error(), "failed to get secret tenant-a/infoblox-creds")
 }
 
 // TestGetIbClient_NoCredentials tests error when no credentials configured
 func TestGetIbClient_NoCredentials(t *testing.T) {
-	solver := &customDNSProviderSolver{}
+	solver := &customDNSProviderSolver{op: operatorConfig{SSLVerify: true}}
 
 	cfg := customDNSProviderConfig{
 		Host:    "infoblox.example.com",
@@ -356,47 +375,77 @@ func TestGetIbClient_NoCredentials(t *testing.T) {
 		Version: "2.10",
 	}
 
-	_, err := solver.getIbClient(&cfg, "test-namespace")
+	_, _, err := solver.getIbClient(&cfg, "test-namespace", true)
 
-	require.Error(t, err)
-	assert.Contains(t, err.Error(), "No secretRefs or secretPath provided")
+	require.ErrorIs(t, err, errNoCredentials)
 }
 
-// TestGetIbClient_FromVolume tests loading credentials from volume file
+// TestGetIbClient_FromVolume tests loading platform credentials for a
+// ClusterIssuer (ambient credentials allowed) against the pinned host.
 func TestGetIbClient_FromVolume(t *testing.T) {
-	// Create temporary credentials file
-	tmpDir := t.TempDir()
-	credsFile := filepath.Join(tmpDir, "creds.json")
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "username"), []byte("volumeuser\n"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "password"), []byte("volumepass"), 0o600))
 
-	creds := usernamePassword{
-		Username: "volumeuser",
-		Password: "volumepass",
-	}
-	credsJSON, err := json.Marshal(creds)
+	solver := &customDNSProviderSolver{op: operatorConfig{
+		Host:           "infoblox.example.com",
+		Port:           "443",
+		Version:        "2.10",
+		SSLVerify:      true,
+		CredentialsDir: dir,
+	}}
+
+	cfg := customDNSProviderConfig{GetUserFromVolume: true, HTTPRequestTimeout: 60, HTTPPoolConnections: 10}
+
+	ib, cs, err := solver.getIbClient(&cfg, "cert-manager", true)
+
 	require.NoError(t, err)
-
-	err = os.WriteFile(credsFile, credsJSON, 0o600)
-	require.NoError(t, err)
-
-	// Temporarily change SecretPath constant behavior by testing the logic
-	// Note: In real scenario, we'd need to mount this at /etc/secrets/creds.json
-	// For unit test, we'll skip this test or mock the file read
-	t.Skip("Skipping volume test - requires mocking file system or integration test")
+	assert.NotNil(t, ib)
+	assert.True(t, cs.UseVolumeCredentials)
+	assert.Equal(t, "infoblox.example.com", cs.Host)
 }
 
-// TestGetIbClient_VolumeFileNotFound tests error when volume file doesn't exist
+// TestGetIbClient_VolumeRejectedForNamespacedIssuer is the regression test
+// for the credential-exfiltration report: a namespaced Issuer (ambient
+// credentials not allowed) must not be able to use the platform credentials,
+// whatever host it names.
+func TestGetIbClient_VolumeRejectedForNamespacedIssuer(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "username"), []byte("platform-user"), 0o600))
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "password"), []byte("platform-pass"), 0o600))
+
+	solver := &customDNSProviderSolver{op: operatorConfig{
+		Host:           "infoblox.example.com",
+		Port:           "443",
+		Version:        "2.10",
+		SSLVerify:      true,
+		CredentialsDir: dir,
+	}}
+
+	cfg := customDNSProviderConfig{GetUserFromVolume: true, Host: "attacker.example.net"}
+
+	ib, _, err := solver.getIbClient(&cfg, "tenant-a", false)
+
+	require.ErrorIs(t, err, errAmbientNotAllowed)
+	assert.Nil(t, ib)
+}
+
+// TestGetIbClient_VolumeFileNotFound tests error when no credentials are mounted
 func TestGetIbClient_VolumeFileNotFound(t *testing.T) {
-	solver := &customDNSProviderSolver{}
+	solver := &customDNSProviderSolver{op: operatorConfig{
+		Host:           "infoblox.example.com",
+		Port:           "443",
+		Version:        "2.10",
+		SSLVerify:      true,
+		CredentialsDir: filepath.Join(t.TempDir(), "missing"),
+	}}
 
-	cfg := customDNSProviderConfig{
-		Host:              "infoblox.example.com",
-		GetUserFromVolume: true,
-	}
+	cfg := customDNSProviderConfig{GetUserFromVolume: true}
 
-	_, err := solver.getIbClient(&cfg, "test-namespace")
+	_, _, err := solver.getIbClient(&cfg, "cert-manager", true)
 
 	require.Error(t, err)
-	assert.Contains(t, err.Error(), "does not exist")
+	assert.Contains(t, err.Error(), "platform credentials are not mounted")
 }
 
 // TestGetIbClient_WithDefaultsFromLoadConfig tests that defaults from loadConfig work with getIbClient
@@ -411,34 +460,18 @@ func TestGetIbClient_WithDefaultsFromLoadConfig(t *testing.T) {
 	}
 
 	fakeClient := fake.NewClientset(secret)
-	solver := &customDNSProviderSolver{client: fakeClient}
+	solver := &customDNSProviderSolver{client: fakeClient, op: operatorConfig{SSLVerify: true}}
 
-	// Simulate config loaded through loadConfig (which applies defaults)
-	cfg := customDNSProviderConfig{
-		Host: "infoblox.example.com",
-		UsernameSecretRef: cmmeta.SecretKeySelector{
-			LocalObjectReference: cmmeta.LocalObjectReference{
-				Name: "infoblox-creds",
-			},
-			Key: "username",
-		},
-		PasswordSecretRef: cmmeta.SecretKeySelector{
-			LocalObjectReference: cmmeta.LocalObjectReference{
-				Name: "infoblox-creds",
-			},
-			Key: "password",
-		},
-	}
-	// Apply defaults as loadConfig would do
+	cfg := secretRefConfig("infoblox-creds")
+	cfg.Host = "infoblox.example.com"
 	applyDefaults(&cfg)
 
-	ib, err := solver.getIbClient(&cfg, "test-namespace")
+	ib, cs, err := solver.getIbClient(&cfg, "test-namespace", false)
 
 	require.NoError(t, err)
 	assert.NotNil(t, ib)
-	// Verify defaults were applied by applyDefaults (simulating loadConfig behavior)
-	assert.Equal(t, "443", cfg.Port)
-	assert.Equal(t, "2.10", cfg.Version)
+	assert.Equal(t, "443", cs.Port)
+	assert.Equal(t, "2.10", cs.Version)
 	assert.Equal(t, 60, cfg.HTTPRequestTimeout)
 	assert.Equal(t, 10, cfg.HTTPPoolConnections)
 	assert.Equal(t, uint32(300), cfg.TTL)
@@ -506,7 +539,7 @@ func TestLoadConfig_Combinations(t *testing.T) {
 			validate: func(t *testing.T, cfg customDNSProviderConfig, err error) {
 				require.NoError(t, err)
 				assert.Equal(t, "infoblox.local", cfg.Host)
-				assert.Equal(t, "443", cfg.Port) // default
+				assert.Empty(t, cfg.Port) // defaulted in resolveConnection
 			},
 		},
 		{
@@ -529,7 +562,8 @@ func TestLoadConfig_Combinations(t *testing.T) {
 				assert.Equal(t, "8443", cfg.Port)
 				assert.Equal(t, "2.12", cfg.Version)
 				assert.Equal(t, "External", cfg.View)
-				assert.True(t, cfg.SslVerify)
+				require.NotNil(t, cfg.SslVerify)
+				assert.True(t, *cfg.SslVerify)
 				assert.Equal(t, 120, cfg.HTTPRequestTimeout)
 				assert.Equal(t, 25, cfg.HTTPPoolConnections)
 				assert.True(t, cfg.GetUserFromVolume)
