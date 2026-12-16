@@ -11,7 +11,6 @@
 [![Monthly Release](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/actions/workflows/release-monthly.yml/badge.svg)](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/actions/workflows/release-monthly.yml)
 [![Dependency Review](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/actions/workflows/dependency-review.yml/badge.svg)](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/actions/workflows/dependency-review.yml)
 [![Dependabot Updates](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/actions/workflows/dependabot/dependabot-updates/badge.svg)](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/actions/workflows/dependabot/dependabot-updates)
-****
 
 An InfoBlox WAPI webhook for cert-manager.
 
@@ -19,29 +18,35 @@ This project provides a custom [ACME DNS01 Challenge Provider](https://cert-mana
 
 This implementation is based on the [infoblox-go-client](https://github.com/infobloxopen/infoblox-go-client) library.
 
-This project is a fork of https://github.com/luisico/cert-manager-webhook-infoblox-wapi, which was forked from 
-https://github.com/cert-manager/webhook-example.
+This project is a fork of <https://github.com/luisico/cert-manager-webhook-infoblox-wapi>, which was forked from
+<https://github.com/cert-manager/webhook-example>.
+
+> [!IMPORTANT]
+> **Version 4.0.0 is a security release with breaking changes.** In 3.x and earlier, anyone who could create a namespaced `Issuer` could make the webhook send the platform's Infoblox credentials to a server of their choice. Version 4 closes this and changes how credentials and TLS are configured. If you are upgrading from 3.x, follow [Upgrading to 4.0](docs/upgrading-to-v4.md) before you upgrade.
 
 - [Requirements](#requirements)
+- [How Credentials Work](#how-credentials-work)
 - [Installation](#installation)
-  - [Install Cert Manager](#install-cert-manager)
-  - [Install Infoblox Wapi Webhook](#install-infoblox-wapi-webhook)
-    - [Using the Public Helm Chart](#using-the-public-helm-chart)
-    - [From Source](#from-source)
-    - [Values](#values)
+  - [1. Install Cert Manager](#1-install-cert-manager)
+  - [2. Create the Infoblox Credentials Secret](#2-create-the-infoblox-credentials-secret)
+  - [3. Make Sure the Webhook Can Trust Infoblox](#3-make-sure-the-webhook-can-trust-infoblox)
+  - [4. Install the Webhook](#4-install-the-webhook)
+  - [5. Create Issuers](#5-create-issuers)
+  - [Values](#values)
   - [OpenShift](#openshift)
-  - [Infoblox User Account](#infoblox-user-account)
-    - [Kubernetes Secret](#kubernetes-secret)
-    - [Hostpath Volume Mount](#hostpath-volume-mount)
-  - [Create Issuers](#create-issuers)
-    - [Cluster Issuer for Let's Encrypt Staging using Secrets For the Infoblox Account](#cluster-issuer-for-lets-encrypt-staging-using-secrets-for-the-infoblox-account)
-    - [Cluster Issuer for Let's Encrypt Production using Volume Mount For the Infoblox Account](#cluster-issuer-for-lets-encrypt-production-using-volume-mount-for-the-infoblox-account)
-    - [Issuer for Let's Encrypt Production using Volume Mount For the Infoblox Account](#issuer-for-lets-encrypt-production-using-volume-mount-for-the-infoblox-account)
-    - [Issuer Webhook Configuration Options](#issuer-webhook-configuration-options)
-  - [Creating Certificates](#creating-certificates)
-    - [Manually](#manually)
-    - [Ingress Annotations](#ingress-annotations)
-    - [Setting Default Issuer in Let's Encrypt](#setting-default-issuer-in-lets-encrypt)
+- [Infoblox Credentials](#infoblox-credentials)
+  - [Platform Credentials](#platform-credentials)
+  - [Per-Issuer Secret Credentials](#per-issuer-secret-credentials)
+- [Issuer Examples](#issuer-examples)
+  - [ClusterIssuer Using Platform Credentials](#clusterissuer-using-platform-credentials)
+  - [ClusterIssuer Using a Secret](#clusterissuer-using-a-secret)
+  - [Namespaced Issuer Using the Team's Own Secret](#namespaced-issuer-using-the-teams-own-secret)
+  - [Issuer Webhook Configuration Options](#issuer-webhook-configuration-options)
+- [Creating Certificates](#creating-certificates)
+  - [Manually](#manually)
+  - [Ingress Annotations](#ingress-annotations)
+  - [Setting a Default Issuer](#setting-a-default-issuer)
+- [Further Documentation](#further-documentation)
 - [Building](#building)
 - [Contributions](#contributions)
 - [License](#license)
@@ -50,74 +55,155 @@ https://github.com/cert-manager/webhook-example.
 ## Requirements
 
 - InfoBlox GRID installation with WAPI 2.5 or above
-- helm v3
-- kubernetes 1.21+
+- Helm v3
+- Kubernetes 1.21+
 - cert-manager 1.5+
 
 > [!NOTE]
 > Other versions might work, but have not been tested.
 
+## How Credentials Work
+
+The webhook needs an Infoblox account that can create and delete TXT records. It can get one in two ways:
+
+- **Platform credentials** (recommended for a platform-managed setup). The operator who installs the chart stores one Infoblox account in a Secret in the webhook's namespace and pins the Infoblox host in the chart values. Only `ClusterIssuer`s can use these credentials, and the webhook only ever sends them to the pinned host.
+- **Per-issuer Secret credentials.** Each `Issuer` or `ClusterIssuer` references its own Secret with `usernameSecretRef` and `passwordSecretRef`. The webhook reads the Secret from the Issuer's own namespace (or from cert-manager's cluster resource namespace for a `ClusterIssuer`), so a team can only use credentials it already owns.
+
+Settings in the chart values (`infoblox.*`) are controlled by the operator. Settings in an Issuer's `config` are controlled by whoever can create the Issuer and are treated as untrusted. See the [security model](docs/security-model.md) for the details and a recommended multi-tenant setup.
+
 ## Installation
 
-There are three steps needed to make this work.
+There are five steps:
 
-1. [Install Cert Manager](#install-cert-manager)
-2. [Install Infoblox Wapi Webhook](#install-infoblox-wapi-webhook) (this plugin)
-3. [Create Issuers](#create-issuers)
+1. [Install Cert Manager](#1-install-cert-manager)
+2. [Create the Infoblox credentials Secret](#2-create-the-infoblox-credentials-secret)
+3. [Make sure the webhook can trust Infoblox](#3-make-sure-the-webhook-can-trust-infoblox)
+4. [Install the webhook](#4-install-the-webhook) (this plugin)
+5. [Create Issuers](#5-create-issuers)
 
-### Install Cert Manager
+### 1. Install Cert Manager
 
 Follow the [instructions](https://cert-manager.io/docs/installation/) to install Cert Manager.
 
-### Install Infoblox Wapi Webhook
+### 2. Create the Infoblox Credentials Secret
 
-At a minimum you will need to customize `groupName` with your own group name. See [charts/cert-manager-webhook-infoblox-wapi/values.yaml](./charts/cert-manager-webhook-infoblox-wapi/values.yaml) for an in-depth explanation and other values that might require tweaking. With either method below, follow [helm instructions](https://helm.sh/docs/intro/using_helm/#customizing-the-chart-before-installing) to customize your deployment.
+For platform credentials, create the Secret in the namespace you will install the webhook into (`cert-manager` in these examples):
 
-Docker images are stored in GitHub's [ghcr.io](https://ghcr.io) registry, specifically at [ghcr.io/sarg3nt/cert-manager-webhook-infoblox-wapi](https://ghcr.io/sarg3nt/cert-manager-webhook-infoblox-wapi).
+```sh
+kubectl -n cert-manager create secret generic infoblox-credentials \
+  --from-literal=username='YOUR_INFOBLOX_USER' \
+  --from-literal=password='YOUR_INFOBLOX_PASSWORD'
+```
 
-#### Using the Public Helm Chart
+For per-issuer Secret credentials, see [Per-Issuer Secret Credentials](#per-issuer-secret-credentials) instead.
+
+### 3. Make Sure the Webhook Can Trust Infoblox
+
+Since 4.0.0 the webhook verifies the Infoblox server's TLS certificate by default. If your grid's certificate comes from a public CA, there is nothing to do. If it is self-signed or issued by an internal CA, give the webhook that CA. [Infoblox TLS Certificates](docs/infoblox-tls.md) walks through each case, including using cert-manager and trust-manager to manage the CA bundle and the grid's certificate.
+
+Check what the grid presents with:
+
+```sh
+openssl s_client -connect infoblox.mycompany.com:443 -servername infoblox.mycompany.com -showcerts </dev/null
+```
+
+### 4. Install the Webhook
+
+At a minimum, set `groupName` to your own group name. For a platform-managed install also pin the Infoblox host and point the chart at the credentials Secret. Save this as `cert-manager-infoblox-values.yaml`:
+
+```yaml
+groupName: acme.mycompany.com
+
+infoblox:
+  host: infoblox.mycompany.com
+  view: default
+  credentials:
+    existingSecret: infoblox-credentials
+  # Only needed if the grid's certificate is not from a public CA.
+  # caBundle:
+  #   configMap:
+  #     name: infoblox-ca
+
+# Recommended: restrict where the webhook can connect.
+# networkPolicy:
+#   enabled: true
+#   infobloxCIDRs: [10.20.30.40/32]
+#   apiServer:
+#     cidrs: [192.168.1.10/32]
+```
+
+Docker images are stored in GitHub's [ghcr.io](https://ghcr.io) registry, at [ghcr.io/sarg3nt/cert-manager-webhook-infoblox-wapi](https://ghcr.io/sarg3nt/cert-manager-webhook-infoblox-wapi).
+
+Install from the public Helm chart:
 
 ```sh
 helm repo add cert-manager-webhook-infoblox-wapi https://sarg3nt.github.io/cert-manager-webhook-infoblox-wapi
-
-# The values file below is optional, if you don't need it you can remove that line.
 helm -n cert-manager install \
   cert-manager-webhook \
   cert-manager-webhook-infoblox-wapi/cert-manager-webhook-infoblox-wapi \
   -f cert-manager-infoblox-values.yaml
 ```
 
-#### From Source
-
-Check out this repository and run the following command:
+Or, from a checkout of this repository:
 
 ```sh
-helm -n cert-manager install webhook-infoblox-wapi deploy/cert-manager-webhook-infoblox-wapi
+helm -n cert-manager install cert-manager-webhook charts/cert-manager-webhook-infoblox-wapi -f cert-manager-infoblox-values.yaml
 ```
 
-#### Values
-| Name                           | Description                                                                                                                                                                                                                                                                                                                                                                       | Value                                              |
-|--------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|----------------------------------------------------|
-| nameOverride                   | String to partially override chart name.                                                                                                                                                                                                                                                                                                                                          | ""                                                 |
-| fullNameOverride               | String to fully override chart fullname.                                                                                                                                                                                                                                                                                                                                          | ""                                                 |
-| groupName                      | The GroupName here is used to identify your company or business unit that created this webhook. This name will need to be referenced in each Issuer's `webhook` stanza to inform cert-manager of where to send ChallengePayload resources in order to solve the DNS01 challenge. This group name should be **unique**, hence using your own company's domain here is recommended. | acme.mycompany.com                                 |
-| certManager.namespace          | Namespace where cert-manager is deployed.                                                                                                                                                                                                                                                                                                                                         | cert-manager                                       |
-| certManager.serviceAccountName | Service account name of cert-manager.                                                                                                                                                                                                                                                                                                                                             | cert-manager                                       |
-| rootCACertificate.duration     | Duration of root CA certificate                                                                                                                                                                                                                                                                                                                                                   | 43800h                                             |
-| servingCertificate.duration    | Duration of serving certificate                                                                                                                                                                                                                                                                                                                                                   | 8760h                                              |
-| image.repository               | Deployment image repository                                                                                                                                                                                                                                                                                                                                                       | ghcr.io/sarg3nt/cert-manager-webhook-infoblox-wapi |
-| image.tag                      | Deployment image tag                                                                                                                                                                                                                                                                                                                                                              | 1.5                                                |
-| image.pullPolicy               | Image pull policy                                                                                                                                                                                                                                                                                                                                                                 | IfNotPresent                                       |
-| secretVolume.hostPath          | Location of a secrets file on the host file system to use instead of a Kubernetes secret                                                                                                                                                                                                                                                                                          | /etc/secrets/secrets.json                          |
-| service.type                   | Service type to expose                                                                                                                                                                                                                                                                                                                                                            | ClusterIP                                          |
-| service.port                   | Service port to expose                                                                                                                                                                                                                                                                                                                                                            | 443                                                |
-| podAnnotations                 | Annotations to add to the pod                                                                                                                                                                                                                                                                                                                                                     | {}                                                 |
-| podSecurityContext             | Pod-level security context. Override or set to `{}` to disable (e.g. for OpenShift). See [OpenShift](#openshift).                                                                                                                                                                                                                                                                | see values.yaml                                    |
-| containerSecurityContext       | Container-level security context. Override or set to `{}` to disable.                                                                                                                                                                                                                                                                                                            | see values.yaml                                    |
-| resources                      | Deployment resource limits                                                                                                                                                                                                                                                                                                                                                        | {}                                                 |
-| nodeSelector                   | Deployment node selector object                                                                                                                                                                                                                                                                                                                                                   | {}                                                 |
-| tolerations                    | Deployment tolerations                                                                                                                                                                                                                                                                                                                                                            | []                                                 |
-| affinity                       | Deployment affinity                                                                                                                                                                                                                                                                                                                                                               | {}                                                 |
+The chart refuses to render settings that are unsafe or no longer supported (for example `secretVolume.hostPath`, or platform credentials without `infoblox.host`) and explains what to change.
+
+### 5. Create Issuers
+
+See [Issuer Examples](#issuer-examples).
+
+### Values
+
+See [values.yaml](./charts/cert-manager-webhook-infoblox-wapi/values.yaml) for every value and its explanation.
+
+| Name                                   | Description                                                                                                                  | Default                                              |
+| -------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------- |
+| groupName                              | API group for the webhook. Must be unique; use your own domain. Issuers reference it in `webhook.groupName`.                 | `acme.mycompany.com`                                 |
+| certManager.namespace                  | Namespace where cert-manager is deployed.                                                                                    | `cert-manager`                                       |
+| certManager.serviceAccountName         | Service account name of cert-manager.                                                                                        | `cert-manager`                                       |
+| infoblox.host                          | Pins the Infoblox grid host, port and WAPI version for every challenge. Required with `infoblox.credentials.existingSecret`. | `""`                                                 |
+| infoblox.port                          | Infoblox port. Used only when `infoblox.host` is set.                                                                        | `443`                                                |
+| infoblox.wapiVersion                   | WAPI version. Used only when `infoblox.host` is set.                                                                         | `2.10`                                               |
+| infoblox.view                          | Pins the DNS view for every challenge.                                                                                       | `""`                                                 |
+| infoblox.sslVerify                     | Verify the Infoblox TLS certificate.                                                                                         | `true`                                               |
+| infoblox.caBundle.configMap.name / key | ConfigMap holding a PEM CA bundle for the Infoblox connection.                                                               | `""` / `ca.crt`                                      |
+| infoblox.caBundle.secret.name / key    | Secret holding a PEM CA bundle (alternative to the ConfigMap).                                                               | `""` / `ca.crt`                                      |
+| infoblox.credentials.existingSecret    | Secret in the release namespace with the platform credentials.                                                               | `""`                                                 |
+| infoblox.credentials.usernameKey       | Key of the username in that Secret.                                                                                          | `username`                                           |
+| infoblox.credentials.passwordKey       | Key of the password in that Secret.                                                                                          | `password`                                           |
+| networkPolicy.enabled                  | Create a NetworkPolicy limiting traffic to the Infoblox grid, the API server and DNS. Recommended.                           | `false`                                              |
+| networkPolicy.infobloxCIDRs            | Infoblox grid CIDRs. Required when the NetworkPolicy is enabled.                                                             | `[]`                                                 |
+| networkPolicy.apiServer.cidrs          | Kubernetes API server endpoint CIDRs. Required when the NetworkPolicy is enabled.                                            | `[]`                                                 |
+| networkPolicy.apiServer.ports          | API server ports.                                                                                                            | `[443, 6443]`                                        |
+| networkPolicy.dnsPeers                 | Peers allowed for DNS.                                                                                                       | any namespace                                        |
+| networkPolicy.ingressFrom              | Peers allowed to reach the webhook port. Empty allows any source.                                                            | `[]`                                                 |
+| networkPolicy.egressRules              | Extra egress rules.                                                                                                          | `[]`                                                 |
+| logLevel                               | Webhook log verbosity (klog `--v`).                                                                                          | `2`                                                  |
+| image.repository                       | Image repository.                                                                                                            | `ghcr.io/sarg3nt/cert-manager-webhook-infoblox-wapi` |
+| image.tag                              | Image tag.                                                                                                                   | chart `appVersion`                                   |
+| image.digest                           | Image digest; takes precedence over the tag.                                                                                 | `""`                                                 |
+| image.pullPolicy                       | Image pull policy.                                                                                                           | `IfNotPresent`                                       |
+| rootCACertificate.duration             | Duration of the webhook's own root CA certificate.                                                                           | `43800h`                                             |
+| servingCertificate.duration            | Duration of the webhook's serving certificate.                                                                               | `8760h`                                              |
+| service.type                           | Service type.                                                                                                                | `ClusterIP`                                          |
+| service.port                           | Webhook HTTPS port (Service and container). Use 1024 or higher on OpenShift.                                                 | `443`                                                |
+| podAnnotations                         | Annotations to add to the pod.                                                                                               | `{}`                                                 |
+| podSecurityContext                     | Pod-level security context. See [OpenShift](#openshift).                                                                     | see values.yaml                                      |
+| containerSecurityContext               | Container-level security context.                                                                                            | see values.yaml                                      |
+| resources                              | Container resources.                                                                                                         | requests 25m/64Mi, limit 256Mi                       |
+| nodeSelector                           | Node selector.                                                                                                               | `{}`                                                 |
+| tolerations                            | Tolerations.                                                                                                                 | `[]`                                                 |
+| affinity                               | Affinity.                                                                                                                    | `{}`                                                 |
+| topologySpreadConstraints              | Topology spread constraints.                                                                                                 | `[]`                                                 |
+| podDisruptionBudget.enabled            | Create a PodDisruptionBudget.                                                                                                | `false`                                              |
+| tests.image.*                          | Image for `helm test`, pinned by digest.                                                                                     | `curlimages/curl` 8.20.0                             |
+| nameOverride                           | Partially override the chart name.                                                                                           | `""`                                                 |
+| fullnameOverride                       | Fully override the chart full name.                                                                                          | `""`                                                 |
+| secretVolume.hostPath                  | **Removed in 4.0.0.** Setting it fails the install. Use `infoblox.credentials.existingSecret`.                               | `""`                                                 |
 
 ### OpenShift
 
@@ -149,14 +235,39 @@ The default `containerSecurityContext` (`allowPrivilegeEscalation: false`, `read
 containerSecurityContext: null
 ```
 
-### Infoblox User Account
+Also set `service.port` to 1024 or higher (for example `8443`), because the pod cannot bind privileged ports. The platform credentials Secret is mounted with mode `0440`, which OpenShift's assigned group can read.
 
-A user account with the ability to create TXT records in the required domain is needed.  
-We support two ways of loading this service account.
+## Infoblox Credentials
 
-#### Kubernetes Secret
+The Infoblox account needs permission to create and delete TXT records in the zones you issue certificates for, and nothing more. Give it the smallest set of permissions Infoblox allows.
 
-The first method is to create a Kubernetes secret that include the Infoblox users `username` and `password`.
+### Platform Credentials
+
+The operator creates one Secret in the webhook's namespace (see [step 2](#2-create-the-infoblox-credentials-secret)) and sets these chart values:
+
+```yaml
+infoblox:
+  host: infoblox.mycompany.com
+  credentials:
+    existingSecret: infoblox-credentials
+```
+
+The chart mounts the Secret read-only into the webhook pod. A `ClusterIssuer` uses it by setting `getUserFromVolume: true`.
+
+The webhook refuses to use platform credentials when:
+
+- the challenge comes from a namespaced `Issuer`. cert-manager tells the webhook whether "ambient" credentials are allowed for each challenge: by default they are allowed for `ClusterIssuer`s and not for `Issuer`s. If every namespace in your cluster belongs to the same trusted team, you can run cert-manager with `--issuer-ambient-credentials` to allow namespaced Issuers too. Do not do this in a cluster shared between teams.
+- the Issuer names a different host, port or WAPI version than the chart pins.
+- the Issuer sets `sslVerify` to something other than the chart value.
+
+### Per-Issuer Secret Credentials
+
+An Issuer can instead reference a Secret with `usernameSecretRef` and `passwordSecretRef`. The webhook reads it from:
+
+- the Issuer's namespace, for a namespaced `Issuer`
+- cert-manager's cluster resource namespace (`cert-manager` by default), for a `ClusterIssuer`
+
+The webhook needs permission to read that Secret. Grant it per Secret, in the Secret's namespace. Replace the service account name if you set `nameOverride` or `fullnameOverride`:
 
 ```yaml
 apiVersion: v1
@@ -165,10 +276,9 @@ metadata:
   name: infoblox-credentials
   namespace: cert-manager
 type: Opaque
-data:
-  username: dXNlcm5hbWUK      # base64 encoded: "username"
-  password: cGFzc3dvcmQK      # base64 encoded: "password"
-
+stringData:
+  username: YOUR_INFOBLOX_USER
+  password: YOUR_INFOBLOX_PASSWORD
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -183,8 +293,6 @@ rules:
       - infoblox-credentials
     verbs:
       - get
-      - watch
-
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
@@ -198,120 +306,89 @@ roleRef:
 subjects:
   - apiGroup: ""
     kind: ServiceAccount
-    name: cert-manager-webhook-cert-manager-webhook-infoblox-wapi
+    name: cert-manager-webhook-infoblox-wapi
     namespace: cert-manager
 ```
 
-Then create a `ClusterIssuer` with the following in the `config` section.  
-See [Issuer Examples](#issuer-examples)
+> [!TIP]
+> Do not give the webhook a ClusterRole that reads every Secret. A Role per Secret keeps each team's credentials readable only where they are meant to be used.
 
-```yaml
-usernameSecretRef:
-  name: infoblox-credentials
-  key: username
-passwordSecretRef:
-  name: infoblox-credentials
-  key: password
-```
+## Issuer Examples
 
-#### Hostpath Volume Mount
+An issuer is how cert-manager requests a certificate, and how the ACME server checks that you control the domain. The part that uses this webhook is the `webhook` section; everything under `config` is specific to this webhook (see [Issuer Webhook Configuration Options](#issuer-webhook-configuration-options)).
 
-The second method is to create a file on the hosts file system that contains the `username` and `password`.  
-This file must be created in the path given in `secretVolume.hostPath` in the Helm chart's `values.yaml` file.  Default location is `/etc/secrets/secrets.json`.
+See [Cert Manager Issuers](https://cert-manager.io/docs/concepts/issuer/) in the cert-manager documentation for more information. There are two kinds of issuers:
 
-**Example:**
-The values must be base64 encoded.
-```json
-{
-  "username": "dXNlcm5hbWUK",
-  "password": "cGFzc3dvcmQK"
-}
-```
-
-Then create a `ClusterIssuer` with the following in the `config` section.  
-See [Create Issuers](#create-issuers)
-
-```yaml
-getUserFromVolume: true
-```
-
-### Create Issuers
-
-An issuer is the method that Cert Manager will use to request a certificate and the configuration Let's Encrypt will use to validate that the requester (you) owns the domain the certificate request is for.
-
-The part of an issuer that defines the use of this webhook plugin starts in the `webhook` section as shown in the examples below.
-
-All settings under `config` are specific to this plugin.  See the list of [Issuer Webhook Configuration Options](#issuer-webhook-configuration-options) below.
-
-See: [Cert Manager Issuers](https://cert-manager.io/docs/concepts/issuer/) in the official Cert Manager documentation for more information.
-
-There are two different kinds of issuers:
 - `Issuer` is for a specific namespace.
 - `ClusterIssuer` is for an entire cluster and is most often used.
 
-#### Cluster Issuer for Let's Encrypt Staging using Secrets For the Infoblox Account
+### ClusterIssuer Using Platform Credentials
 
-```yaml 
+The recommended setup when the platform team owns the Infoblox account. Host and view come from the chart values, so they are left out here:
+
+```yaml
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt-production
+spec:
+  acme:
+    email: your.email@example.com
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-account-key
+    solvers:
+      - dns01:
+          webhook:
+            # groupName must match the groupName you set in the Helm chart.
+            groupName: acme.mycompany.com
+            solverName: infoblox-wapi
+            config:
+              getUserFromVolume: true
+```
+
+### ClusterIssuer Using a Secret
+
+Uses the Secret and RBAC from [Per-Issuer Secret Credentials](#per-issuer-secret-credentials). This one uses the Let's Encrypt staging server:
+
+```yaml
 apiVersion: cert-manager.io/v1
 kind: ClusterIssuer
 metadata:
   name: letsencrypt-staging
 spec:
   acme:
-    # The email matching the account that your Lets Encrypt account key was created in.
     email: your.email@example.com
-    # What Lets Encrypt server to use. This one is for staging certificates during development.
     server: https://acme-staging-v02.api.letsencrypt.org/directory
     privateKeySecretRef:
       name: letsencrypt-account-key
     solvers:
-    - dns01:
-        webhook:
-          # groupName must match the groupName you set while installing this plugin via the Helm chart.
-          groupName: acme.mycompany.com
-          solverName: infoblox-wapi
-          config:
-            host: my-infoblox.company.com # required
-            view: "InfoBlox View" # required
-            usernameSecretRef:
-              name: infoblox-credentials
-              key: username
-            passwordSecretRef:
-              name: infoblox-credentials
-              key: password
+      - dns01:
+          webhook:
+            groupName: acme.mycompany.com
+            solverName: infoblox-wapi
+            config:
+              # Leave host and view out if the chart pins them.
+              host: infoblox.mycompany.com
+              view: "InfoBlox View"
+              usernameSecretRef:
+                name: infoblox-credentials
+                key: username
+              passwordSecretRef:
+                name: infoblox-credentials
+                key: password
 ```
 
-#### Cluster Issuer for Let's Encrypt Production using Volume Mount For the Infoblox Account
+### Namespaced Issuer Using the Team's Own Secret
 
-```yaml 
-apiVersion: cert-manager.io/v1
-kind: ClusterIssuer
-metadata:
-  name: letsencrypt-production
-spec:
-  acme:
-    email: your.email@example.com
-    server: https://acme-v02.api.letsencrypt.org/directory
-    privateKeySecretRef:
-      name: letsencrypt-account-key
-    solvers:
-    - dns01:
-        webhook:
-          groupName: acme.mycompany.com
-          solverName: infoblox-wapi
-          config:
-            host: my-infoblox.company.com
-            view: "InfoBlox View"
-            getUserFromVolume: true
-```
-#### Issuer for Let's Encrypt Production using Volume Mount For the Infoblox Account
+A namespaced `Issuer` must bring its own Infoblox credentials. The Secret and its Role and RoleBinding live in the team's namespace (`team-a` here):
 
-```yaml 
+```yaml
 apiVersion: cert-manager.io/v1
 kind: Issuer
 metadata:
   name: letsencrypt-production
-  namespace: mesh-system
+  namespace: team-a
 spec:
   acme:
     email: your.email@example.com
@@ -319,43 +396,48 @@ spec:
     privateKeySecretRef:
       name: letsencrypt-account-key
     solvers:
-    - dns01:
-        webhook:
-          groupName: acme.mycompany.com
-          solverName: infoblox-wapi
-          config:
-            host: my-infoblox.company.com
-            view: "InfoBlox View"
-            getUserFromVolume: true
+      - dns01:
+          webhook:
+            groupName: acme.mycompany.com
+            solverName: infoblox-wapi
+            config:
+              usernameSecretRef:
+                name: infoblox-credentials
+                key: username
+              passwordSecretRef:
+                name: infoblox-credentials
+                key: password
 ```
-> [!NOTE] 
-> You can create more than one `ClusterIssuer`.  For example, one for Let's Encrypt staging and one for Let's Encrypt production.  You can then reference which one you want to use when creating a cert or annotating an ingress.  See below for examples.
 
-#### Issuer Webhook Configuration Options
+> [!NOTE]
+> You can create more than one `ClusterIssuer`, for example one for Let's Encrypt staging and one for production, and choose which one to use when you create a certificate or annotate an ingress.
 
-This is the full list of webhook configuration options:
+### Issuer Webhook Configuration Options
 
-- `groupName`: This must match the `groupName` you specified in the Helm chart config during install.
-- `host`: FQDN or IP address of the InfoBlox server.
-- `view`: DNS View in the InfoBlox server to manipulate TXT records in.
-- `usernameSecretRef`: Reference to the secret name holding the username for the InfoBlox server (optional if getUserFromVolume is true)
-- `passwordSecretRef`: Reference to the secret name holding the password for the InfoBlox server (optional if getUserFromVolume is true)
-- `getUserFromVolume: true`: Get the Infoblox user from the host file system. (default: false)
-- `port`: Port of the InfoBlox server (default: 443).
-- `version`: Version of the InfoBlox server (default: 2.10).
-- `sslVerify`: Verify SSL connection (default: false).
-- `httpRequestTimeout`: Timeout for HTTP request to the InfoBlox server, in seconds (default: 60).
-- `httpPoolConnections`: Maximum number of connections to the InfoBlox server (default: 10).
-- `ttl`: The time to live of the TXT record. (default: 90)
-- `useTtl`: Whether or not to use the ttl.  (default: true)
+These are the options under `config`. When the chart pins a value (`infoblox.host`, `infoblox.view`), the Issuer may leave it out or repeat the same value, but a different value makes the challenge fail.
 
-### Creating Certificates
+| Option                | Description                                                                                                                                   | Default                    |
+| --------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------- |
+| `host`                | FQDN or IP address of the Infoblox server. Required unless the chart sets `infoblox.host`.                                                    | chart `infoblox.host`      |
+| `port`                | Infoblox port.                                                                                                                                | `443`                      |
+| `version`             | WAPI version.                                                                                                                                 | `2.10`                     |
+| `view`                | DNS view to create TXT records in.                                                                                                            | chart `infoblox.view`      |
+| `usernameSecretRef`   | Secret key with the Infoblox username. Use together with `passwordSecretRef`.                                                                 | none                       |
+| `passwordSecretRef`   | Secret key with the Infoblox password.                                                                                                        | none                       |
+| `getUserFromVolume`   | Use the platform credentials. `ClusterIssuer` only, and only when the chart sets `infoblox.credentials.existingSecret`. Not with secret refs. | `false`                    |
+| `sslVerify`           | Verify the Infoblox TLS certificate. With `getUserFromVolume` it must match the chart value.                                                  | chart `infoblox.sslVerify` |
+| `httpRequestTimeout`  | HTTP request timeout, in seconds.                                                                                                             | `60`                       |
+| `httpPoolConnections` | Maximum connections to the Infoblox server.                                                                                                   | `10`                       |
+| `ttl`                 | TTL of the TXT record, in seconds. Only applied when `useTtl` is `true`.                                                                      | `300`                      |
+| `useTtl`              | Set the TTL on the TXT record. When `false`, the zone's default TTL applies.                                                                  | `false`                    |
+
+## Creating Certificates
 
 You can create certificates either manually or via Ingress Annotations.
 
-#### Manually
+### Manually
 
-Now you can create a certificate, for example:
+Create a certificate, for example:
 
 ```yaml
 apiVersion: cert-manager.io/v1
@@ -374,9 +456,9 @@ spec:
   secretName: infoblox-wapi-test-tls
 ```
 
-#### Ingress Annotations
+### Ingress Annotations
 
-If you are using Nginx Ingress you can add an annotation and Let's Encrypt will automatically create a certificate for you.  
+If you are using an ingress controller, you can add an annotation and cert-manager will create a certificate for you.
 See: [Cert Manager Annotated Ingress resource](https://cert-manager.io/docs/usage/ingress/)
 
 ```yaml
@@ -384,41 +466,34 @@ apiVersion: networking.k8s.io/v1
 kind: Ingress
 metadata:
   annotations:
-    # Use the default issuer: 
+    # Use the default issuer:
     kubernetes.io/tls-acme: "true"
     # OR Use a specific issuer:
     cert-manager.io/cluster-issuer: letsencrypt-staging
 # Rest of normal ingress config goes here.
 ```
 
-> [!NOTE] 
-> To use `kubernetes.io/tls-acme: "true"`, a `defaultIssuerName` must be set.  
-> See: [Setting Default Issuer in Let's Encrypt](#setting-default-issuer-in-lets-encrypt)
+> [!NOTE]
+> To use `kubernetes.io/tls-acme: "true"`, a `defaultIssuerName` must be set.
+> See: [Setting a Default Issuer](#setting-a-default-issuer)
 
-#### Setting Default Issuer in Let's Encrypt
+### Setting a Default Issuer
 
-When deploying the Let's Encrypt Helm chart you can set a default issuer with the following config.
+When deploying the cert-manager Helm chart you can set a default issuer with the following config:
 
 ```yaml
 ingressShim:
   defaultIssuerName: "letsencrypt-production"
 ```
 
-Once this is done you can then use the `kubernetes.io/tls-acme: "true"` annotation and the default issuer will be used.
+Once this is done you can use the `kubernetes.io/tls-acme: "true"` annotation and the default issuer will be used.
 
-<!-- ## Running the test suite
+## Further Documentation
 
-Requirements:
-
-- go >= 1.21
-
-First create you own `config.json` and `credentials.yaml` inside `testdata/infoblox-wapi/` based on the corresponding `.sample` files. The values in `config.json` correspond to the webhook `config` section in the example `ClusterIssuer` above, while `credentials.yaml` will create a secret. Ensure that you fill in the values for the test to connect to an InfoBlox instance.
-
-You can then run the test suite with:
-
-```bash
-TEST_ZONE_NAME=example.com. make test
-``` -->
+- [Upgrading to 4.0](docs/upgrading-to-v4.md): step-by-step migration from 3.x.
+- [Infoblox TLS Certificates](docs/infoblox-tls.md): making the webhook trust the grid, with cert-manager and trust-manager.
+- [Security Model](docs/security-model.md): what operators and Issuer authors control, and a recommended multi-tenant setup.
+- [Testing Guide](docs/TESTING.md) and [Testing PR Images on a Cluster](docs/testing-pr-images.md).
 
 ## Building
 
@@ -439,7 +514,7 @@ We welcome contributions to this project! Please follow these guidelines:
 
 This project uses [Conventional Commits](https://www.conventionalcommits.org/) for automated semantic versioning and changelog generation. All commits should follow this format:
 
-```
+```text
 <type>[optional scope]: <description>
 
 [optional body]
@@ -447,7 +522,8 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/) f
 [optional footer(s)]
 ```
 
-**Commit Types:**
+Commit types:
+
 - `feat:` - A new feature (triggers **minor** version bump)
 - `fix:` - A bug fix (triggers **patch** version bump)
 - `docs:` - Documentation only changes
@@ -460,11 +536,13 @@ This project uses [Conventional Commits](https://www.conventionalcommits.org/) f
 - `build:` - Build system or external dependency changes
 - `revert:` - Reverting a previous commit
 
-**Breaking Changes:**
+Breaking changes:
+
 - Add `!` after the type (e.g., `feat!:`) or include `BREAKING CHANGE:` in the footer to trigger a **major** version bump
 
-**Examples:**
-```bash
+Examples:
+
+```text
 feat: add support for custom DNS zones
 fix: resolve timeout issue in webhook validation
 docs: improve installation instructions
@@ -496,12 +574,13 @@ For more details, see [.github/commit-instructions.md](.github/commit-instructio
 
 ## License
 
-This project inherits the Apache 2.0 license from https://github.com/cert-manager/webhook-example.
+This project inherits the Apache 2.0 license from <https://github.com/cert-manager/webhook-example>.
 
 Modifications to files are listed in [NOTICE](./NOTICE).
 
 ## Author
 
 Luis Gracia while at [The Rockefeller University](http://www.rockefeller.edu), taken over by Dave Sargent:
+
 - dave [at] sarg3.net
 - GitHub at [sarg3nt](https://github.com/sarg3nt)
