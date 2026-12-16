@@ -31,6 +31,14 @@ The default `make test` command runs tests that validate the webhook structure w
 make test
 ```
 
+### Security Regression Tests
+
+`config_test.go` and the `TestGetIbClient_*` tests in `main_unit_test.go` cover the credential and TLS rules described in the [Security Model](security-model.md). Keep them passing, and add a case to `TestResolveConnection` for any change to how Issuer config and operator config are combined. In particular:
+
+- `TestGetIbClient_VolumeRejectedForNamespacedIssuer`: a namespaced Issuer cannot use the platform credentials.
+- `TestResolveConnection`: pinned host, port, version, view and `sslVerify` cannot be overridden by an Issuer.
+- `TestNewTransportConfig_FailsClosed`: an unusable CA bundle is an error, never an unverified connection.
+
 ### Integration Tests (Requires Infoblox)
 
 To run full integration tests against a real Infoblox GRID:
