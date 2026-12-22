@@ -3,6 +3,19 @@
 set -euo pipefail
 IFS=$'\n\t'
 
+# Reads tag names, one per line, on stdin and prints the highest stable
+# release tag (vMAJOR.MINOR.PATCH). Pre-release tags such as v4.0.0-rc.2 and
+# chart tags are ignored, and versions are compared numerically, so v4.0.10
+# sorts above v4.0.9. Prints nothing if there is no stable release tag.
+select_latest_version() {
+  jq -R -s -r '
+    split("\n")
+    | map(select(test("^v[0-9]+\\.[0-9]+\\.[0-9]+$")))
+    | sort_by(ltrimstr("v") | split(".") | map(tonumber))
+    | last // empty
+  '
+}
+
 main() {
   if [[ -z "${REGISTRY:-}" ]]; then
     echo "Error: REGISTRY is not set."
@@ -14,13 +27,17 @@ main() {
     exit 1
   fi
 
-  echo "Getting latest tag using gh and the GitHub API"
-  latest_version=$(gh api "/repos/${REPOSITORY}/tags" |
-    jq -r '[.[] | select(.name | startswith("v"))] | sort_by(.name) | reverse | .[0].name')
+  echo "Getting latest stable release tag using gh and the GitHub API"
+  # --paginate: the tags endpoint returns 30 per page, and the repository has
+  # far more tags than that (app, chart and pre-release tags).
+  latest_version=$(gh api --paginate "/repos/${REPOSITORY}/tags?per_page=100" --jq '.[].name' |
+    select_latest_version)
   echo "Latest Version: $latest_version"
-  # TODO: try to use releases/latest instead of tags
   latest_version_from_releases=$(gh api "/repos/${REPOSITORY}/releases/latest" | jq -r '.tag_name')
-  echo "Latest Version from Releases: $latest_version_from_releases  This is test output to see if this method is stable.  If so, switch to it."
+  echo "Latest Version from Releases: $latest_version_from_releases"
+  if [[ "$latest_version" != "$latest_version_from_releases" ]]; then
+    echo "Warning: the latest stable tag ($latest_version) is not the release marked Latest ($latest_version_from_releases). Using the tag."
+  fi
   # Github runner does not print empty echos. :(
   echo "-"
 
@@ -28,7 +45,7 @@ main() {
   if [[ ! $latest_version =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
     echo "Could not determine the latest tag version."
     exit 1
-  fi 
+  fi
 
   major=${BASH_REMATCH[1]}
   echo "Major: $major"

@@ -45,3 +45,6 @@ jobs:
           additional_files: "*.sh"
         env:
           SHELLCHECK_OPTS: -x -s bash
+
+      - name: Test get_latest_version.sh
+        run: bash workflow_scripts/test_get_latest_version.sh
