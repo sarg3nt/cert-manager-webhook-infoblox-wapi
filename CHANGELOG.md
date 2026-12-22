@@ -1,5 +1,23 @@
 # Cert Manager Webhook Infoblox Wapi Release Notes
 
+## [4.0.0](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/compare/v3.0.11...v4.0.0) (2026-12-22)
+
+
+### ⚠ BREAKING CHANGES
+
+* **security:** Platform credentials are configured under infoblox.credentials (existingSecret, hostPath or volume) and require infoblox.host; secretVolume.hostPath moved to infoblox.credentials.hostPath.path, the file must be readable by UID 65534, and the chart no longer creates it. Namespaced Issuers can no longer use getUserFromVolume unless cert-manager runs with --issuer-ambient-credentials. TLS verification of the Infoblox server is on by default, so grids with a self-signed or internal-CA certificate need infoblox.caBundle. Issuers cannot override pinned host, port, version, view or (with platform credentials) sslVerify. The NetworkPolicy values changed and require Infoblox and API server CIDRs. The image entrypoint no longer passes -v=4. See docs/upgrading-to-v4.md for step-by-step migration.
+
+### 🐛 Bug Fixes
+
+* **security:** keep platform Infoblox credentials away from namespaced Issuers ([e895444](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/e8954447178028350dc90f0be4de118aa87f58ef))
+
+
+### 📚 Documentation
+
+* document 4.0 credential model, TLS setup and upgrade path ([2a59a74](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/2a59a74bc731204d495ecb6234549a00905b65bd))
+* name Pod Security Admission explicitly and show how to enforce it ([b2f8343](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/b2f83430db6919ea722ee04060a7bf10656bc4df))
+* **testing:** fix markdownlint findings and drop curl -k from troubleshooting ([20b33b8](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/commit/20b33b85300004bb6b2797424d27f87adf1b8498))
+
 ## [3.0.11](https://github.com/sarg3nt/cert-manager-webhook-infoblox-wapi/compare/v3.0.10...v3.0.11) (2026-12-16)
 
 
