@@ -17,6 +17,7 @@ make test
 ```
 
 This will:
+
 1. Download and install `setup-envtest` tool
 2. Download Kubernetes test binaries (etcd, kube-apiserver, kubectl)
 3. Run the test suite
@@ -31,6 +32,14 @@ The default `make test` command runs tests that validate the webhook structure w
 make test
 ```
 
+### Security Regression Tests
+
+`config_test.go` and the `TestGetIbClient_*` tests in `main_unit_test.go` cover the credential and TLS rules described in the [Security Model](security-model.md). Keep them passing, and add a case to `TestResolveConnection` for any change to how Issuer config and operator config are combined. In particular:
+
+- `TestGetIbClient_VolumeRejectedForNamespacedIssuer`: a namespaced Issuer cannot use the platform credentials.
+- `TestResolveConnection`: pinned host, port, version, view and `sslVerify` cannot be overridden by an Issuer.
+- `TestNewTransportConfig_FailsClosed`: an unusable CA bundle is an error, never an unverified connection.
+
 ### Integration Tests (Requires Infoblox)
 
 To run full integration tests against a real Infoblox GRID:
@@ -40,10 +49,12 @@ export TEST_ZONE_NAME="example.com."  # Must end with a dot
 make test
 ```
 
-**Note:** Integration tests require:
-- A configured Infoblox GRID accessible from your test environment
-- Valid credentials in `testdata/infoblox-wapi/credentials.yaml`
-- Proper configuration in `testdata/infoblox-wapi/config.json`
+> [!NOTE]
+> Integration tests require:
+>
+> - A configured Infoblox GRID accessible from your test environment
+> - Valid credentials in `testdata/infoblox-wapi/credentials.yaml`
+> - Proper configuration in `testdata/infoblox-wapi/config.json`
 
 ### Coverage Tests
 
@@ -73,7 +84,7 @@ make test-race
 
 The `testdata/infoblox-wapi/` directory contains test configuration:
 
-```
+```text
 testdata/infoblox-wapi/
 ├── config.json           # Webhook configuration (required)
 ├── config.json.sample    # Template
@@ -84,12 +95,14 @@ testdata/infoblox-wapi/
 ### Setting Up Integration Tests
 
 1. **Copy sample files:**
+
    ```bash
    cp testdata/infoblox-wapi/config.json.sample testdata/infoblox-wapi/config.json
    cp testdata/infoblox-wapi/credentials.yaml.sample testdata/infoblox-wapi/credentials.yaml
    ```
 
 2. **Configure Infoblox connection** in `config.json`:
+
    ```json
    {
      "host": "infoblox.example.com",
@@ -101,12 +114,14 @@ testdata/infoblox-wapi/
    ```
 
 3. **Add credentials** in `credentials.yaml`:
+
    ```yaml
    username: admin
    password: your-password
    ```
 
 4. **Run tests:**
+
    ```bash
    TEST_ZONE_NAME="your-zone.example.com." make test
    ```
@@ -114,6 +129,7 @@ testdata/infoblox-wapi/
 ## Continuous Integration
 
 The CI workflow (`.github/workflows/ci.yml`) automatically:
+
 - Runs unit tests on every PR and push
 - Skips integration tests (no credentials available)
 - Generates coverage reports
@@ -142,6 +158,7 @@ golangci-lint run
 ## Test Environment
 
 The test suite uses [envtest](https://book.kubebuilder.io/reference/envtest.html) which provides:
+
 - A real Kubernetes API server
 - etcd for storage
 - No kubelet (pods won't run)
@@ -156,8 +173,7 @@ By default, tests use Kubernetes 1.31.x. Override with:
 make test ENVTEST_K8S_VERSION=1.30.x
 ```
 
-Available versions are listed at:
-https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/HEAD/envtest-releases.yaml
+Available versions are listed in [envtest-releases.yaml](https://raw.githubusercontent.com/kubernetes-sigs/controller-tools/HEAD/envtest-releases.yaml).
 
 ## Troubleshooting
 
@@ -183,8 +199,9 @@ make test
 ### Integration tests fail
 
 1. Verify Infoblox connectivity:
+
    ```bash
-   curl -k https://your-infoblox-host/wapi/v2.5/
+   curl --cacert /path/to/infoblox-ca.pem https://your-infoblox-host/wapi/v2.5/
    ```
 
 2. Check credentials are correct in `testdata/infoblox-wapi/credentials.yaml`
